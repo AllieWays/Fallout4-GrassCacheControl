@@ -564,21 +564,36 @@ float4 PSMain(PSIn input) : SV_TARGET
 				? (self.rt10BindSeq_ == targetBind)
 				: (self.sawRt10RW_ && isRO);  // #44: first RO rt0=10 AFTER #40 RW (post-sky/clear!)
 			if (match) {
-				self.drewThisFrame_ = true;
 				self.inDraw_ = true;
 				// If target bind used RW DSV, still bind RO DSV so DepthWriteMask=ZERO stays safe.
 				ID3D11DepthStencilView* dsvToUse = dt.dsViewReadOnlyDepth[0] ? dt.dsViewReadOnlyDepth[0] : a_pDSV;
-				self.RenderFrame(nullptr, a_ppRTVs[0], dsvToUse, static_cast<UINT>(self.depthW_), static_cast<UINT>(self.depthH_), true);
+				const bool drew = self.RenderFrame(nullptr, a_ppRTVs[0], dsvToUse, static_cast<UINT>(self.depthW_), static_cast<UINT>(self.depthH_), true);
 				self.inDraw_ = false;
+				if (drew) {
+					self.drewThisFrame_ = true;
+				}
 			}
 		}
 
 		static HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* a_sc, UINT a_sync, UINT a_flags)
 		{
 			auto& self = GetSingleton();
+			if (self.depthProbed_ && !self.drewThisFrame_ && self.cfg_ && self.cfg_->distantEnabled && self.cfg_->distantRenderEnabled) {
+				++self.missedFrames_;
+				self.lastMissBinds_ = self.rt10BindSeq_;
+				self.lastMissSawRW_ = self.sawRt10RW_;
+				const auto now = std::chrono::steady_clock::now();
+				if (now - self.lastMissLog_ >= std::chrono::seconds(2)) {
+					self.lastMissLog_ = now;
+					REX::WARN("SGC [Renderer]: skipped {} frame(s) (last: rt10Binds={}, sawRW={}, reason='{}')"sv,
+						self.missedFrames_, self.lastMissBinds_, self.lastMissSawRW_, self.lastSkipReason_);
+					self.missedFrames_ = 0;
+				}
+			}
 			self.drewThisFrame_ = false;
 			self.sawRt10RW_ = false;
 			self.rt10BindSeq_ = 0;
+			self.lastSkipReason_ = "noMatch";
 			if (!self.depthProbed_) {
 				self.RenderFrame(a_sc, nullptr, nullptr, 0, 0, false);
 			}
@@ -771,7 +786,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			a_cb.tint[3] = 1.0f;
 		}
 
-		void RenderFrame(
+		bool RenderFrame(
 			IDXGISwapChain* a_sc,
 			ID3D11RenderTargetView* a_overrideRTV,
 			ID3D11DepthStencilView* a_overrideDSV,
@@ -780,21 +795,21 @@ float4 PSMain(PSIn input) : SV_TARGET
 			bool a_hardwareDepth)
 		{
 			if (!cfg_ || !cfg_->distantEnabled || !cfg_->distantRenderEnabled) {
-				return;
+				lastSkipReason_ = "disabled";
+				return false;
 			}
 			auto* rd = RE::BSGraphics::RendererData::GetSingleton();
 			if (!rd || !rd->device || !rd->context || (!a_sc && !a_overrideRTV)) {
-				return;
+				lastSkipReason_ = "noDevice";
+				return false;
 			}
-			// Never draw over pause, main menu, loading screens, or Pip-Boy
+			// Only skip fullscreen non-world menus (keep grass visible behind PauseMenu, Pip-Boy, Console, DMUI!).
 			if (auto* ui = RE::UI::GetSingleton()) {
-				if (ui->menuMode > 0 ||
-					ui->GetMenuOpen("MainMenu") ||
+				if (ui->GetMenuOpen("MainMenu") ||
 					ui->GetMenuOpen("LoadingMenu") ||
-					ui->GetMenuOpen("FaderMenu") ||
-					ui->GetMenuOpen("PauseMenu") ||
-					ui->GetMenuOpen("PipboyMenu")) {
-					return;
+					ui->GetMenuOpen("FaderMenu")) {
+					lastSkipReason_ = "menu";
+					return false;
 				}
 			}
 			// Use the exact NiCamera Fallout 4 uses to render DST[3] and rt0=10 (avoids pitch/FOV mismatch!).
@@ -802,21 +817,21 @@ float4 PSMain(PSIn input) : SV_TARGET
 			if (!niCam) {
 				auto* pcam = RE::PlayerCamera::GetSingleton();
 				if (!pcam || !pcam->cameraRoot) {
-					return;
+					lastSkipReason_ = "noCam";
+					return false;
 				}
 				niCam = FindNiCamera(pcam->cameraRoot.get());
 				if (!niCam) {
-					return;
+					lastSkipReason_ = "noCam";
+					return false;
 				}
 			}
 			if (!EnsureResources(rd->device)) {
-				return;
+				lastSkipReason_ = "noRes";
+				return false;
 			}
 
 			const auto eye = niCam->world.translate;
-			if (!EnsureResources(rd->device)) {
-				return;
-			}
 
 			// Rebuild CPU snapshot & upload 16MB instance VB ONLY when dirty (moved > 128u, cell/season change, or MCM change).
 			// Standing still or rotating the camera costs 0.00ms CPU and 0 PCIe bytes!
@@ -840,7 +855,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 					cfg_->distantNearFadeStart, cfg_->distantNearFadeEnd, cfg_->distantMaxInstances);
 				if (batches_.empty()) {
 					cachedRanges_.clear();
-					return;
+					lastSkipReason_ = "emptyBatches";
+					return false;
 				}
 				gpuInstances_.clear();
 				cachedRanges_.clear();
@@ -870,7 +886,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 				}
 				if (gpuInstances_.empty() || !EnsureInstanceCapacity(rd->device, gpuInstances_.size())) {
 					cachedRanges_.clear();
-					return;
+					lastSkipReason_ = "noInstCap";
+					return false;
 				}
 				lastSnapEye_ = eye;
 				lastSnapVer_ = snapVer;
@@ -883,7 +900,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 				instanceVBDirty_ = true;
 			}
 			if (cachedRanges_.empty() || gpuInstances_.empty()) {
-				return;
+				lastSkipReason_ = "emptyCache";
+				return false;
 			}
 
 			ID3D11DeviceContext* ctx = rd->context;
@@ -891,7 +909,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 
 			ID3D11RenderTargetView* backRTV = a_overrideRTV ? a_overrideRTV : rd->renderWindow[0].swapChainRenderTarget.rtView;
 			if (!backRTV) {
-				return;
+				lastSkipReason_ = "noRTV";
+				return false;
 			}
 			const float targetW = a_overrideW > 0 ? static_cast<float>(a_overrideW) : static_cast<float>(rd->renderWindow[0].windowWidth);
 			const float targetH = a_overrideH > 0 ? static_cast<float>(a_overrideH) : static_cast<float>(rd->renderWindow[0].windowHeight);
@@ -983,7 +1002,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 					ctx->Unmap(instanceVB_.Get(), 0);
 					instanceVBDirty_ = false;
 				} else {
-					return;
+					lastSkipReason_ = "vbMapFail";
+					return false;
 				}
 			}
 
@@ -996,7 +1016,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			cb.screenInfo[1] = targetH;
 			cb.screenInfo[2] = depthSRV ? 1.0f : 0.0f;
 			if (!depthSRV && !depthDSV) {
-				return;
+				lastSkipReason_ = "noDepth";
+				return false;
 			}
 			float ambient = 1.0f;
 			if (auto* cal = RE::Calendar::GetSingleton(); cal && cal->gameHour) {
@@ -1117,7 +1138,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 				std::memcpy(mapped.pData, &cb, sizeof(cb));
 				ctx->Unmap(frameCB_.Get(), 0);
 			} else {
-				return;
+				lastSkipReason_ = "cbMapFail";
+				return false;
 			}
 
 			ctx->OMSetRenderTargets(1, &backRTV, depthDSV);
@@ -1299,6 +1321,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 					vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth,
 					eye.x, eye.y, eye.z, cw, cx * invW, cy * invW, cz * invW);
 			}
+			return true;
 		}
 
 		Config* cfg_ = nullptr;
@@ -1355,5 +1378,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 		std::size_t lastSnapMaxInst_ = 0;
 		float lastSnapDensity_ = -1.0f;
 		bool instanceVBDirty_ = true;
+		std::uint32_t missedFrames_ = 0;
+		int lastMissBinds_ = 0;
+		bool lastMissSawRW_ = false;
+		const char* lastSkipReason_ = "noMatch";
+		std::chrono::steady_clock::time_point lastMissLog_{};
 	};
 }
