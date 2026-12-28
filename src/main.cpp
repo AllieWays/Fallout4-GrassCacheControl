@@ -5,6 +5,7 @@
 #include "SeasonRouter.h"
 #include "WorkshopExclusion.h"
 
+#include <fstream>
 #include <mutex>
 
 namespace
@@ -12,6 +13,31 @@ namespace
 	SGC::Config    g_cfg;
 	std::mutex     g_seasonMutex;
 	RE::TESGlobal* g_seasonGlobal = nullptr;
+
+	// Publishes active season name to Documents\My Games\Fallout4\F4SE\ActiveSeason.txt
+	// so companion tools (e.g. EasyLODF4) can stay in sync with zero coupling or hook collisions.
+	void PublishActiveSeason()
+	{
+		std::filesystem::path f4seDir;
+		if (const char* env = std::getenv("F4_DOCS_DIR"); env && *env) {
+			f4seDir = std::filesystem::path(env) / "My Games" / "Fallout4" / "F4SE";
+		} else if (const char* up = std::getenv("USERPROFILE"); up && *up) {
+			f4seDir = std::filesystem::path(up) / "Documents" / "My Games" / "Fallout4" / "F4SE";
+		}
+		if (f4seDir.empty()) {
+			return;
+		}
+		std::error_code ec;
+		std::filesystem::create_directories(f4seDir, ec);
+		std::ofstream out(f4seDir / "ActiveSeason.txt", std::ios::trunc);
+		if (!out) {
+			return;
+		}
+		const int idx = SGC::SeasonRouter::g_activeSeason.load(std::memory_order_relaxed);
+		if (idx >= 0 && idx < 4) {
+			out << SGC::SeasonRouter::GetActiveSeasonName() << '\n';
+		}
+	}
 
 	void RefreshSeasonGlobal(bool a_logAlways = false)
 	{
@@ -42,6 +68,7 @@ namespace
 			}
 			const int prev = SGC::SeasonRouter::g_activeSeason.exchange(g_cfg.forceSeason, std::memory_order_acq_rel);
 			if (prev != g_cfg.forceSeason || a_logAlways) {
+				PublishActiveSeason();
 				SGC::DistantGrass::RingManager::GetSingleton().NotifySeasonChanged();
 				REX::INFO("SGC [Seasons]: active season (FORCED) -> {} (index={}, prev={})"sv,
 					SGC::SeasonRouter::GetActiveSeasonName(), g_cfg.forceSeason, prev);
@@ -58,6 +85,7 @@ namespace
 		if (raw >= 0 && raw < 4) {
 			const int prev = SGC::SeasonRouter::g_activeSeason.exchange(raw, std::memory_order_acq_rel);
 			if (raw != prev || a_logAlways) {
+				PublishActiveSeason();
 				SGC::DistantGrass::RingManager::GetSingleton().NotifySeasonChanged();
 				REX::INFO("SGC [Seasons]: active season -> {} (index={}, prev={})"sv,
 					SGC::SeasonRouter::GetActiveSeasonName(), raw, prev);
@@ -82,6 +110,7 @@ namespace
 		if (raw >= 0 && raw < 4) {
 			const int prev = SGC::SeasonRouter::g_activeSeason.exchange(raw, std::memory_order_acq_rel);
 			if (raw != prev) {
+				PublishActiveSeason();
 				SGC::DistantGrass::RingManager::GetSingleton().NotifySeasonChanged();
 				REX::INFO("SGC [Seasons]: active season -> {} (index={}, prev={})"sv,
 					SGC::SeasonRouter::GetActiveSeasonName(), raw, prev);
