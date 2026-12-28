@@ -310,6 +310,16 @@ namespace SGC::DistantGrass
 			return lastWorkshopCulled_.load(std::memory_order_relaxed);
 		}
 
+		std::uint64_t GetSnapshotVersion() const noexcept
+		{
+			return snapshotVersion_.load(std::memory_order_acquire);
+		}
+
+		void BumpSnapshotVersion() noexcept
+		{
+			snapshotVersion_.fetch_add(1, std::memory_order_release);
+		}
+
 		// Builds a distance-culled, per-NIF batched snapshot ready for instanced rendering.
 		// Smoothly crossfades in across [a_nearStart, a_nearEnd] and out across [a_fadeStart, a_maxDist].
 		void BuildDrawSnapshot(
@@ -318,7 +328,8 @@ namespace SGC::DistantGrass
 			float                   a_maxDist,
 			std::vector<DrawBatch>& a_outBatches,
 			float                   a_nearStart = 0.0f,
-			float                   a_nearEnd = 0.0f)
+			float                   a_nearEnd = 0.0f,
+			std::size_t             a_maxInstances = 0)
 		{
 			a_outBatches.clear();
 			const float maxDistSq = a_maxDist * a_maxDist;
@@ -327,11 +338,21 @@ namespace SGC::DistantGrass
 			std::vector<WorkshopExclusion::ExclusionBox> workshopBoxes;
 			WorkshopExclusion::Manager::GetSingleton().Snapshot(workshopBoxes);
 			std::size_t wsCulled = 0;
+			std::size_t totalEmitted = 0;
 			std::lock_guard lock(mutex_);
 
 			for (const auto& [_key, gidCell] : cells_) {
+				if (a_maxInstances > 0 && totalEmitted >= a_maxInstances) {
+					break;
+				}
 				for (const auto& entry : gidCell.entries) {
+					if (a_maxInstances > 0 && totalEmitted >= a_maxInstances) {
+						break;
+					}
 					for (const auto& quad : entry.quadrants) {
+						if (a_maxInstances > 0 && totalEmitted >= a_maxInstances) {
+							break;
+						}
 						// Broad-phase quadrant AABB distance cull
 						const float dx = std::max(0.0f, std::abs(a_eyePos.x - quad.center[0]) - quad.halfExtents[0]);
 						const float dy = std::max(0.0f, std::abs(a_eyePos.y - quad.center[1]) - quad.halfExtents[1]);
@@ -352,6 +373,9 @@ namespace SGC::DistantGrass
 
 						const float density = g_cfg_ ? std::clamp(g_cfg_->grassDensity, 0.05f, 1.0f) : 1.0f;
 						for (const auto& inst : quad.instances) {
+							if (a_maxInstances > 0 && totalEmitted >= a_maxInstances) {
+								break;
+							}
 							if (density < 0.999f) {
 								// Deterministic spatial hash so thinning never flickers or pops as the player moves.
 								const std::uint32_t hx = static_cast<std::uint32_t>(static_cast<std::int32_t>(inst.wx * 0.5f));
@@ -404,6 +428,7 @@ namespace SGC::DistantGrass
 							di.scale = inst.scale;
 							di.fade = fade;
 							batch.instances.push_back(di);
+							++totalEmitted;
 						}
 					}
 				}
@@ -539,6 +564,7 @@ namespace SGC::DistantGrass
 			lastSeason_ = seasonIdx;
 
 			if (loaded > 0 || evicted > 0) {
+				snapshotVersion_.fetch_add(1, std::memory_order_release);
 				std::vector<DrawBatch> preview;
 				BuildDrawSnapshot(pos, g_cfg_->distantFadeStart, g_cfg_->distantMaxDist, preview, g_cfg_->distantNearFadeStart, g_cfg_->distantNearFadeEnd);
 				std::size_t visInst = 0;
@@ -555,6 +581,7 @@ namespace SGC::DistantGrass
 		std::atomic<bool>                        stop_{ false };
 		std::atomic<bool>                        seasonDirty_{ false };
 		std::atomic<std::size_t>                 lastWorkshopCulled_{ 0 };
+		std::atomic<std::uint64_t>               snapshotVersion_{ 1 };
 		std::mutex                               mutex_;
 		std::unordered_map<std::string, GidCell> cells_;
 		std::unordered_set<std::string>          missing_;

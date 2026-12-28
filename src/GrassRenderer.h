@@ -814,41 +814,75 @@ float4 PSMain(PSIn input) : SV_TARGET
 			}
 
 			const auto eye = niCam->world.translate;
-			DistantGrass::RingManager::GetSingleton().BuildDrawSnapshot(
-				eye, cfg_->distantFadeStart, cfg_->distantMaxDist, batches_,
-				cfg_->distantNearFadeStart, cfg_->distantNearFadeEnd);
-			if (batches_.empty()) {
+			if (!EnsureResources(rd->device)) {
 				return;
 			}
 
-			gpuInstances_.clear();
-			struct BatchRange { std::size_t start; std::size_t count; const GrassMeshCache::GpuGrassMesh* mesh; };
-			std::vector<BatchRange> ranges;
-			ranges.reserve(batches_.size());
+			// Rebuild CPU snapshot & upload 16MB instance VB ONLY when dirty (moved > 128u, cell/season change, or MCM change).
+			// Standing still or rotating the camera costs 0.00ms CPU and 0 PCIe bytes!
+			const std::uint64_t snapVer = DistantGrass::RingManager::GetSingleton().GetSnapshotVersion();
+			const float dxMove = eye.x - lastSnapEye_.x;
+			const float dyMove = eye.y - lastSnapEye_.y;
+			const bool moved = (dxMove * dxMove + dyMove * dyMove) > (128.0f * 128.0f);
+			const bool paramsChanged =
+				(snapVer != lastSnapVer_) ||
+				(cfg_->distantFadeStart != lastSnapFadeStart_) ||
+				(cfg_->distantMaxDist != lastSnapMaxDist_) ||
+				(cfg_->distantNearFadeStart != lastSnapNearStart_) ||
+				(cfg_->distantNearFadeEnd != lastSnapNearEnd_) ||
+				(cfg_->distantMaxInstances != lastSnapMaxInst_) ||
+				(cfg_->grassDensity != lastSnapDensity_);
+			const bool needRebuild = cachedRanges_.empty() || !instanceVB_ || moved || paramsChanged;
 
-			for (const auto& b : batches_) {
-				if (gpuInstances_.size() >= cfg_->distantMaxInstances) {
-					break;
+			if (needRebuild) {
+				DistantGrass::RingManager::GetSingleton().BuildDrawSnapshot(
+					eye, cfg_->distantFadeStart, cfg_->distantMaxDist, batches_,
+					cfg_->distantNearFadeStart, cfg_->distantNearFadeEnd, cfg_->distantMaxInstances);
+				if (batches_.empty()) {
+					cachedRanges_.clear();
+					return;
 				}
-				const std::size_t start = gpuInstances_.size();
-				for (const auto& di : b.instances) {
+				gpuInstances_.clear();
+				cachedRanges_.clear();
+				cachedRanges_.reserve(batches_.size());
+
+				for (const auto& b : batches_) {
 					if (gpuInstances_.size() >= cfg_->distantMaxInstances) {
 						break;
 					}
-					GpuInstance gi{};
-					std::memcpy(gi.row0, &di.mat3x4[0], sizeof(float) * 4);
-					std::memcpy(gi.row1, &di.mat3x4[4], sizeof(float) * 4);
-					std::memcpy(gi.row2, &di.mat3x4[8], sizeof(float) * 4);
-					gi.meta[0] = di.scale;
-					gi.meta[1] = di.fade;
-					gpuInstances_.push_back(gi);
+					const std::size_t start = gpuInstances_.size();
+					for (const auto& di : b.instances) {
+						if (gpuInstances_.size() >= cfg_->distantMaxInstances) {
+							break;
+						}
+						GpuInstance gi{};
+						std::memcpy(gi.row0, &di.mat3x4[0], sizeof(float) * 4);
+						std::memcpy(gi.row1, &di.mat3x4[4], sizeof(float) * 4);
+						std::memcpy(gi.row2, &di.mat3x4[8], sizeof(float) * 4);
+						gi.meta[0] = di.scale;
+						gi.meta[1] = di.fade;
+						gpuInstances_.push_back(gi);
+					}
+					const std::size_t cnt = gpuInstances_.size() - start;
+					if (cnt > 0) {
+						cachedRanges_.push_back({ start, cnt, meshCache_.GetOrLoad(rd->device, b.nifPath) });
+					}
 				}
-				const std::size_t cnt = gpuInstances_.size() - start;
-				if (cnt > 0) {
-					ranges.push_back({ start, cnt, meshCache_.GetOrLoad(rd->device, b.nifPath) });
+				if (gpuInstances_.empty() || !EnsureInstanceCapacity(rd->device, gpuInstances_.size())) {
+					cachedRanges_.clear();
+					return;
 				}
+				lastSnapEye_ = eye;
+				lastSnapVer_ = snapVer;
+				lastSnapFadeStart_ = cfg_->distantFadeStart;
+				lastSnapMaxDist_ = cfg_->distantMaxDist;
+				lastSnapNearStart_ = cfg_->distantNearFadeStart;
+				lastSnapNearEnd_ = cfg_->distantNearFadeEnd;
+				lastSnapMaxInst_ = cfg_->distantMaxInstances;
+				lastSnapDensity_ = cfg_->grassDensity;
+				instanceVBDirty_ = true;
 			}
-			if (gpuInstances_.empty() || !EnsureInstanceCapacity(rd->device, gpuInstances_.size())) {
+			if (cachedRanges_.empty() || gpuInstances_.empty()) {
 				return;
 			}
 
@@ -943,11 +977,14 @@ float4 PSMain(PSIn input) : SV_TARGET
 			}
 
 			D3D11_MAPPED_SUBRESOURCE mapped{};
-			if (SUCCEEDED(ctx->Map(instanceVB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-				std::memcpy(mapped.pData, gpuInstances_.data(), gpuInstances_.size() * sizeof(GpuInstance));
-				ctx->Unmap(instanceVB_.Get(), 0);
-			} else {
-				return;
+			if (instanceVBDirty_) {
+				if (SUCCEEDED(ctx->Map(instanceVB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+					std::memcpy(mapped.pData, gpuInstances_.data(), gpuInstances_.size() * sizeof(GpuInstance));
+					ctx->Unmap(instanceVB_.Get(), 0);
+					instanceVBDirty_ = false;
+				} else {
+					return;
+				}
 			}
 
 			FrameCB cb{};
@@ -1211,7 +1248,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ctx->PSSetSamplers(0, 2, samps);
 
 			std::size_t realMeshBatches = 0;
-			for (const auto& br : ranges) {
+			for (const auto& br : cachedRanges_) {
 				const bool useReal = (br.mesh && br.mesh->valid);
 				const bool useTex = (useReal && br.mesh->diffuseSRV != nullptr);
 				const bool useNorm = (useTex && br.mesh->normalSRV != nullptr);
@@ -1257,7 +1294,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 				const float cw = cb.viewProj[12] * px + cb.viewProj[13] * py + cb.viewProj[14] * pz + cb.viewProj[15];
 				const float invW = (std::abs(cw) > 1e-5f) ? (1.0f / cw) : 0.0f;
 				REX::INFO("SGC [Renderer]: Stage1B drew {} inst ({}/{} realNIF, depthSRV={}, wsCulled={}) vp=({:.0f}x{:.0f},z={:.2f}..{:.2f}) at ({:.0f},{:.0f},{:.0f}) | sample0 clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f})"sv,
-					gpuInstances_.size(), realMeshBatches, ranges.size(), depthSRV != nullptr,
+					gpuInstances_.size(), realMeshBatches, cachedRanges_.size(), depthSRV != nullptr,
 					DistantGrass::RingManager::GetSingleton().GetLastWorkshopCulled(),
 					vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth,
 					eye.x, eye.y, eye.z, cw, cx * invW, cy * invW, cz * invW);
@@ -1307,5 +1344,16 @@ float4 PSMain(PSIn input) : SV_TARGET
 
 		std::vector<DistantGrass::DrawBatch> batches_;
 		std::vector<GpuInstance> gpuInstances_;
+		struct BatchRange { std::size_t start; std::size_t count; const GrassMeshCache::GpuGrassMesh* mesh; };
+		std::vector<BatchRange> cachedRanges_;
+		RE::NiPoint3 lastSnapEye_{};
+		std::uint64_t lastSnapVer_ = 0;
+		float lastSnapFadeStart_ = -1.0f;
+		float lastSnapMaxDist_ = -1.0f;
+		float lastSnapNearStart_ = -1.0f;
+		float lastSnapNearEnd_ = -1.0f;
+		std::size_t lastSnapMaxInst_ = 0;
+		float lastSnapDensity_ = -1.0f;
+		bool instanceVBDirty_ = true;
 	};
 }
