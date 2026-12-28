@@ -305,7 +305,7 @@ float4 PSMain(PSIn input) : SV_TARGET
         if (gBackend.x > 0.5)
         {
             // Live FO4 Community Shaders SharedData (b5): matches dust storms, radstorms, fog, sunrise, and midnight!
-            float3 amb = max(float3(cs_AmbientSHR.x, cs_AmbientSHG.x, cs_AmbientSHB.x) * 0.28209479, 0.0) * 1.15;
+            float3 amb = max(float3(cs_AmbientSHR.x, cs_AmbientSHG.x, cs_AmbientSHB.x) * 0.28209479, 0.0) * 0.65;
             float3 dirCol = max(cs_DirLightColor.rgb, 0.0);
             float expScale = clamp(cs_PreExposure > 0.001 ? cs_PreExposure : 1.0, 0.5, 4.0);
             float lightLum = dot(amb + dirCol, float3(0.2126, 0.7152, 0.0722));
@@ -324,24 +324,26 @@ float4 PSMain(PSIn input) : SV_TARGET
                     // Wide wrapped N.L keeps sunset/low-sun backside blades from crushing black.
                     float ndl = saturate(dot(N, L) * 0.40 + 0.60);
                     float3 liveLight = amb + dirCol * (0.55 * ndl + 0.20);
-                    float bladeAO = lerp(0.50, 1.0, tipMask);
-                    col = baseCol * liveLight * bladeAO * expScale * 0.55 * tierMult;
+                    float bladeAO = lerp(0.32, 1.0, tipMask);
+                    col = baseCol * liveLight * bladeAO * expScale * 0.38 * tierMult;
                     if (isNear)
                     {
                         // Soft backlit subsurface translucency through sunset blades.
                         float3 V = normalize(gEyePos - input.wpos);
                         float sss = pow(saturate(dot(-V, L) * 0.5 + 0.5), 2.0) * (0.35 + 0.65 * tipMask);
-                        col += baseCol * dirCol * (sss * 0.16 * expScale * userMult);
+                        col += baseCol * dirCol * (sss * 0.09 * expScale * userMult);
                     }
-                    // Soft HDR highlight shoulder prevents pale weeds from clipping cream-white in noon sun.
-                    col = col / (1.0 + col * 0.45);
+                    // Luminance-preserving Reinhard shoulder keeps real grass hue/saturation in bright sun.
+                    float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                    col *= 1.0 / (1.0 + lum * 0.55);
                 }
                 else
                 {
                     // Tier 2 (Far): match Tier 0/1 brightness at the 8,000u seam; engine fog handles aerial color shift.
                     float3 fastLight = amb + dirCol * 0.62;
-                    col = baseCol * fastLight * expScale * 0.55 * tierMult;
-                    col = col / (1.0 + col * 0.45);
+                    col = baseCol * fastLight * expScale * 0.38 * tierMult;
+                    float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                    col *= 1.0 / (1.0 + lum * 0.55);
                 }
             }
             else
@@ -832,11 +834,12 @@ float4 PSMain(PSIn input) : SV_TARGET
 				lastSkipReason_ = "noDevice";
 				return false;
 			}
-			// Only skip fullscreen non-world menus (keep grass visible behind PauseMenu, Pip-Boy, Console, DMUI!).
+			// Only skip fullscreen/separate-scene non-world menus (keep grass visible behind PauseMenu, Pip-Boy, Console, DMUI!).
 			if (auto* ui = RE::UI::GetSingleton()) {
 				if (ui->GetMenuOpen("MainMenu") ||
 					ui->GetMenuOpen("LoadingMenu") ||
-					ui->GetMenuOpen("FaderMenu")) {
+					ui->GetMenuOpen("FaderMenu") ||
+					ui->GetMenuOpen("LockpickingMenu")) {
 					lastSkipReason_ = "menu";
 					return false;
 				}
