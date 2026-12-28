@@ -63,6 +63,8 @@ struct alignas(16) FrameCB
 	{
 		float pos[3];
 		float uv[2];
+		float norm[3];
+		float color[4];
 	};
 
 	struct GpuInstance
@@ -132,12 +134,14 @@ SamplerState      gColorSamp  : register(s1);
 
 struct VSIn
 {
-    float3 pos  : POSITION;
-    float2 uv   : TEXCOORD0;
-    float4 row0 : INSTANCE0;
-    float4 row1 : INSTANCE1;
-    float4 row2 : INSTANCE2;
-    float4 meta : INSTANCE3;
+    float3 pos   : POSITION;
+    float2 uv    : TEXCOORD0;
+    float3 norm  : NORMAL;
+    float4 color : COLOR0;
+    float4 row0  : INSTANCE0;
+    float4 row1  : INSTANCE1;
+    float4 row2  : INSTANCE2;
+    float4 meta  : INSTANCE3;
 };
 
 struct PSIn
@@ -148,6 +152,8 @@ struct PSIn
     float  dist    : TEXCOORD2;
     float3 wpos    : TEXCOORD3;
     float  tintVar : TEXCOORD4;
+    float3 vnorm   : TEXCOORD5;
+    float3 vcol    : TEXCOORD6;
 };
 
 float InstanceHash(float2 p)
@@ -209,6 +215,13 @@ PSIn VSMain(VSIn input)
     o.dist = length(worldPos - gEyePos);
     o.wpos = worldPos;
     o.tintVar = InstanceHash(instOrigin.xy * 0.031);
+    float3 wn = float3(
+        dot(input.row0.xyz, input.norm),
+        dot(input.row1.xyz, input.norm),
+        dot(input.row2.xyz, input.norm));
+    float wnLen = dot(wn, wn);
+    o.vnorm = (wnLen > 1e-4) ? (wn * rsqrt(wnLen)) : float3(0.0, 0.0, 1.0);
+    o.vcol = clamp(input.color.rgb, 0.15, 1.0);
     return o;
 }
 
@@ -300,7 +313,8 @@ float4 PSMain(PSIn input) : SV_TARGET
         float3 varTint = (isNear || isMid)
             ? float3(1.0 + input.tintVar * 0.09, 1.0 + input.tintVar * 0.05, 1.0 - input.tintVar * 0.07)
             : float3(1.0, 1.0, 1.0);
-        baseCol *= varTint;
+        // Subtle per-instance tint + baked NIF vertex colors (root AO / tint; 1.0 when absent).
+        baseCol *= varTint * input.vcol;
 
         if (gBackend.x > 0.5)
         {
@@ -311,15 +325,17 @@ float4 PSMain(PSIn input) : SV_TARGET
             float lightLum = dot(amb + dirCol, float3(0.2126, 0.7152, 0.0722));
             if (lightLum > 0.0005)
             {
+                // Upward-biased NIF vertex normal keeps clump lighting coherent without harsh flat cards.
+                float3 baseN = normalize(lerp(float3(0.0, 0.0, 1.0), normalize(input.vnorm), 0.65));
                 if (isNear || isMid)
                 {
                     float3 L = normalize(cs_DirLightDirection.xyz + float3(0.0, 0.0, 0.0001));
-                    float3 N = float3(0.0, 0.0, 1.0);
+                    float3 N = baseN;
                     if (isNear && gLodParams.w > 0.5)
                     {
-                        // Real BC5/DDS normal map micro-relief (Tier 0 Near only; zero cost on Mid/Far).
+                        // Real BC5/DDS normal map micro-relief layered onto vertex normal (Tier 0 Near only).
                         float2 nxy = gNormal.Sample(gColorSamp, input.uv).xy * 2.0 - 1.0;
-                        N = normalize(float3(nxy.x * 0.65, nxy.y * 0.65, 1.0));
+                        N = normalize(baseN + float3(nxy.x * 0.55, nxy.y * 0.55, 0.0));
                     }
                     // Wide wrapped N.L keeps sunset/low-sun backside blades from crushing black.
                     float ndl = saturate(dot(N, L) * 0.40 + 0.60);
@@ -339,9 +355,13 @@ float4 PSMain(PSIn input) : SV_TARGET
                 }
                 else
                 {
-                    // Tier 2 (Far): match Tier 0/1 brightness at the 8,000u seam; engine fog handles aerial color shift.
-                    float3 fastLight = amb + dirCol * 0.62;
-                    col = baseCol * fastLight * expScale * 0.30 * tierMult;
+                    // Tier 2 (Far): vertex-normal directional light blended gently into live sky ambient with distance.
+                    float3 L = normalize(cs_DirLightDirection.xyz + float3(0.0, 0.0, 0.0001));
+                    float ndl = saturate(dot(baseN, L) * 0.35 + 0.65);
+                    float3 dirLight = amb + dirCol * (0.55 * ndl + 0.15);
+                    float3 skyAmbLight = amb * 1.15;
+                    float3 farLight = lerp(dirLight, skyAmbLight, saturate(fogFactor * 0.55 * fogBlend));
+                    col = baseCol * farLight * expScale * 0.30 * tierMult;
                     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
                     col *= 1.0 / (1.0 + lum * 0.55);
                 }
@@ -667,6 +687,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			const D3D11_INPUT_ELEMENT_DESC layout[] = {
 				{ "POSITION",  0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 0,  D3D11_INPUT_PER_VERTEX_DATA,   0 },
 				{ "TEXCOORD",  0, DXGI_FORMAT_R32G32_FLOAT,       0, 12, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+				{ "NORMAL",    0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 20, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+				{ "COLOR",     0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA,   0 },
 				{ "INSTANCE",  0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0,  D3D11_INPUT_PER_INSTANCE_DATA, 1 },
 				{ "INSTANCE",  1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
 				{ "INSTANCE",  2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
@@ -687,10 +709,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 				const float dx = std::cos(ang) * w;
 				const float dy = std::sin(ang) * w;
 				const std::uint16_t base = static_cast<std::uint16_t>(verts.size());
-				verts.push_back({ { -dx, -dy, 0.0f }, { 0.0f, 0.0f } });
-				verts.push_back({ {  dx,  dy, 0.0f }, { 1.0f, 0.0f } });
-				verts.push_back({ { -dx, -dy, h    }, { 0.0f, 1.0f } });
-				verts.push_back({ {  dx,  dy, h    }, { 1.0f, 1.0f } });
+				verts.push_back({ { -dx, -dy, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } });
+				verts.push_back({ {  dx,  dy, 0.0f }, { 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } });
+				verts.push_back({ { -dx, -dy, h    }, { 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } });
+				verts.push_back({ {  dx,  dy, h    }, { 1.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } });
 				inds.push_back(base + 0); inds.push_back(base + 1); inds.push_back(base + 2);
 				inds.push_back(base + 1); inds.push_back(base + 3); inds.push_back(base + 2);
 			}

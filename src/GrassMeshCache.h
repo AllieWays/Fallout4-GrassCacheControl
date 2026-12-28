@@ -5,6 +5,7 @@
 #include <RE/Bethesda/BSResourceNiBinaryStream.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -22,12 +23,16 @@ namespace SGC::GrassMeshCache
 	{
 		float pos[3];
 		float uv[2];
+		float norm[3];
+		float color[4];
 	};
 
 	struct GpuGrassMesh
 	{
 		bool                               valid = false;
 		bool                               attempted = false;
+		bool                               hasVertexNormals = false;
+		bool                               hasVertexColors = false;
 		ComPtr<ID3D11Buffer>               vb;
 		ComPtr<ID3D11Buffer>               ib;
 		UINT                               indexCount = 0;
@@ -268,11 +273,15 @@ namespace SGC::GrassMeshCache
 		const std::vector<std::uint8_t>& a_buf,
 		std::vector<MeshVertex>&         a_outVerts,
 		std::vector<std::uint16_t>&      a_outInds,
-		std::string&                     a_outDiffusePath)
+		std::string&                     a_outDiffusePath,
+		bool&                            a_outHasNormals,
+		bool&                            a_outHasColors)
 	{
 		a_outVerts.clear();
 		a_outInds.clear();
 		a_outDiffusePath.clear();
+		a_outHasNormals = false;
+		a_outHasColors = false;
 
 		// Header ends with newline after "Gamebryo File Format, Version 20.2.0.7"
 		std::size_t nl = 0;
@@ -424,11 +433,21 @@ namespace SGC::GrassMeshCache
 					const std::size_t vBase = scan + 18;
 					const std::size_t iBase = vBase + static_cast<std::size_t>(numVerts) * vStride;
 					const std::size_t uvOffset = static_cast<std::size_t>(((vdesc >> 8) & 0x0Fu) * 4u);
+					const bool hasNorm = (vdesc & (1ull << 47)) != 0;   // VF_NORMAL
+					const bool hasColor = (vdesc & (1ull << 49)) != 0;  // VF_COLORS
+					const std::size_t normOffset = static_cast<std::size_t>(((vdesc >> 16) & 0x0Fu) * 4u);
+					const std::size_t colorOffset = static_cast<std::size_t>(((vdesc >> 24) & 0x0Fu) * 4u);
+					const bool readNorm = hasNorm && (normOffset + 4 <= vStride);
+					const bool readColor = hasColor && (colorOffset + 4 <= vStride);
+					a_outHasNormals = readNorm;
+					a_outHasColors = readColor;
 
 					a_outVerts.reserve(numVerts);
 					for (std::uint16_t vi = 0; vi < numVerts; ++vi) {
 						const std::uint8_t* vp = a_buf.data() + vBase + static_cast<std::size_t>(vi) * vStride;
 						MeshVertex mv{};
+						mv.norm[0] = 0.0f; mv.norm[1] = 0.0f; mv.norm[2] = 1.0f;
+						mv.color[0] = 1.0f; mv.color[1] = 1.0f; mv.color[2] = 1.0f; mv.color[3] = 1.0f;
 						if (fullPrec) {
 							std::memcpy(mv.pos, vp, 12);
 						} else {
@@ -446,6 +465,25 @@ namespace SGC::GrassMeshCache
 							std::memcpy(&hv, vp + uvOffset + 2, 2);
 							mv.uv[0] = HalfToFloat(hu);
 							mv.uv[1] = HalfToFloat(hv);
+						}
+						if (readNorm) {
+							// Fallout 4 BSTriShape packs normals as 4 uint8 SNORM bytes: (b / 255) * 2 - 1.
+							const float nx = (static_cast<float>(vp[normOffset + 0]) / 255.0f) * 2.0f - 1.0f;
+							const float ny = (static_cast<float>(vp[normOffset + 1]) / 255.0f) * 2.0f - 1.0f;
+							const float nz = (static_cast<float>(vp[normOffset + 2]) / 255.0f) * 2.0f - 1.0f;
+							const float lenSq = nx * nx + ny * ny + nz * nz;
+							if (lenSq > 0.01f) {
+								const float invLen = 1.0f / std::sqrt(lenSq);
+								mv.norm[0] = nx * invLen;
+								mv.norm[1] = ny * invLen;
+								mv.norm[2] = nz * invLen;
+							}
+						}
+						if (readColor) {
+							mv.color[0] = static_cast<float>(vp[colorOffset + 0]) / 255.0f;
+							mv.color[1] = static_cast<float>(vp[colorOffset + 1]) / 255.0f;
+							mv.color[2] = static_cast<float>(vp[colorOffset + 2]) / 255.0f;
+							mv.color[3] = static_cast<float>(vp[colorOffset + 3]) / 255.0f;
 						}
 						a_outVerts.push_back(mv);
 					}
@@ -481,10 +519,14 @@ namespace SGC::GrassMeshCache
 			std::vector<MeshVertex> verts;
 			std::vector<std::uint16_t> inds;
 			std::string diffuse;
-			if (!ReadVfsFile(fullNif, nifBytes) || !ParseGrassNif(nifBytes, verts, inds, diffuse)) {
+			bool hasNorms = false;
+			bool hasColors = false;
+			if (!ReadVfsFile(fullNif, nifBytes) || !ParseGrassNif(nifBytes, verts, inds, diffuse, hasNorms, hasColors)) {
 				REX::WARN("SGC [MeshCache]: failed to load NIF '{}', using fallback tuft"sv, fullNif);
 				return &cache_.emplace(a_nifPath, std::move(mesh)).first->second;
 			}
+			mesh.hasVertexNormals = hasNorms;
+			mesh.hasVertexColors = hasColors;
 
 			D3D11_BUFFER_DESC vbd{};
 			vbd.ByteWidth = static_cast<UINT>(verts.size() * sizeof(MeshVertex));
@@ -544,9 +586,9 @@ namespace SGC::GrassMeshCache
 			}
 
 			mesh.valid = true;
-			REX::INFO("SGC [MeshCache]: loaded '{}' ({} verts, {} tris, diffuse='{}', srv={}, norm={})"sv,
+			REX::INFO("SGC [MeshCache]: loaded '{}' ({} verts, {} tris, diffuse='{}', srv={}, norm={}, vNorm={}, vCol={})"sv,
 				fullNif, verts.size(), inds.size() / 3, mesh.diffusePath.empty() ? "none" : mesh.diffusePath,
-				mesh.diffuseSRV != nullptr, mesh.normalSRV != nullptr);
+				mesh.diffuseSRV != nullptr, mesh.normalSRV != nullptr, mesh.hasVertexNormals, mesh.hasVertexColors);
 			return &cache_.emplace(a_nifPath, std::move(mesh)).first->second;
 		}
 
