@@ -341,7 +341,36 @@ namespace SGC::DistantGrass
 			std::size_t totalEmitted = 0;
 			std::lock_guard lock(mutex_);
 
+			// Sort cells closest-first (deterministic tie-break on cell X/Y) so hitting a_maxInstances
+			// trims only the furthest outer edge instead of arbitrary unordered_map hash buckets.
+			struct OrderedCell
+			{
+				float          distSq = 0.0f;
+				int            x = 0;
+				int            y = 0;
+				const GidCell* cell = nullptr;
+			};
+			std::vector<OrderedCell> orderedCells;
+			orderedCells.reserve(cells_.size());
 			for (const auto& [_key, gidCell] : cells_) {
+				const float cx = (static_cast<float>(gidCell.x) + 0.5f) * 4096.0f;
+				const float cy = (static_cast<float>(gidCell.y) + 0.5f) * 4096.0f;
+				const float dx = cx - a_eyePos.x;
+				const float dy = cy - a_eyePos.y;
+				orderedCells.push_back({ dx * dx + dy * dy, gidCell.x, gidCell.y, &gidCell });
+			}
+			std::sort(orderedCells.begin(), orderedCells.end(), [](const OrderedCell& a, const OrderedCell& b) {
+				if (a.distSq != b.distSq) {
+					return a.distSq < b.distSq;
+				}
+				if (a.x != b.x) {
+					return a.x < b.x;
+				}
+				return a.y < b.y;
+			});
+
+			for (const auto& oc : orderedCells) {
+				const GidCell& gidCell = *oc.cell;
 				if (a_maxInstances > 0 && totalEmitted >= a_maxInstances) {
 					break;
 				}
