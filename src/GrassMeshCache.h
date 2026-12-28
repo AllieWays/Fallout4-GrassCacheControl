@@ -25,6 +25,7 @@ namespace SGC::GrassMeshCache
 		float uv[2];
 		float norm[3];
 		float color[4];
+		float tan[3];
 	};
 
 	struct GpuGrassMesh
@@ -33,6 +34,8 @@ namespace SGC::GrassMeshCache
 		bool                               attempted = false;
 		bool                               hasVertexNormals = false;
 		bool                               hasVertexColors = false;
+		bool                               hasVertexTangents = false;
+		float                              alphaTestRef = 0.22f;
 		ComPtr<ID3D11Buffer>               vb;
 		ComPtr<ID3D11Buffer>               ib;
 		UINT                               indexCount = 0;
@@ -275,13 +278,17 @@ namespace SGC::GrassMeshCache
 		std::vector<std::uint16_t>&      a_outInds,
 		std::string&                     a_outDiffusePath,
 		bool&                            a_outHasNormals,
-		bool&                            a_outHasColors)
+		bool&                            a_outHasColors,
+		bool&                            a_outHasTangents,
+		float&                           a_outAlphaRef)
 	{
 		a_outVerts.clear();
 		a_outInds.clear();
 		a_outDiffusePath.clear();
 		a_outHasNormals = false;
 		a_outHasColors = false;
+		a_outHasTangents = false;
+		a_outAlphaRef = 0.22f;
 
 		// Header ends with newline after "Gamebryo File Format, Version 20.2.0.7"
 		std::size_t nl = 0;
@@ -391,7 +398,24 @@ namespace SGC::GrassMeshCache
 				return false;
 			}
 
-			if (type == "BSShaderTextureSet" && a_outDiffusePath.empty()) {
+			if (type == "NiAlphaProperty") {
+				// FO4 NiAlphaProperty layout: nameIdx(4) + numExtra(4) + extraRefs(4*N) + controller(4) + flags(2) + threshold(1)
+				std::size_t p = bStart;
+				std::int32_t nameIdx = -1;
+				std::uint32_t numExtra = 0;
+				std::int32_t ctrlRef = -1;
+				std::uint16_t flags = 0;
+				std::uint8_t threshold = 0;
+				if (ReadPOD(a_buf, p, nameIdx) && ReadPOD(a_buf, p, numExtra) && numExtra <= 32) {
+					p += static_cast<std::size_t>(numExtra) * 4u;
+					if (p + 7 <= bStart + bSize && ReadPOD(a_buf, p, ctrlRef) && ReadPOD(a_buf, p, flags) && ReadPOD(a_buf, p, threshold)) {
+						// Bit 9 (0x0200) = Alpha Testing enabled
+						if ((flags & 0x0200u) != 0 && threshold > 0) {
+							a_outAlphaRef = std::clamp(static_cast<float>(threshold) / 255.0f, 0.12f, 0.70f);
+						}
+					}
+				}
+			} else if (type == "BSShaderTextureSet" && a_outDiffusePath.empty()) {
 				std::size_t p = bStart;
 				std::uint32_t numTex = 0;
 				if (ReadPOD(a_buf, p, numTex) && numTex >= 1 && numTex <= 16) {
@@ -434,12 +458,16 @@ namespace SGC::GrassMeshCache
 					const std::size_t iBase = vBase + static_cast<std::size_t>(numVerts) * vStride;
 					const std::size_t uvOffset = static_cast<std::size_t>(((vdesc >> 8) & 0x0Fu) * 4u);
 					const bool hasNorm = (vdesc & (1ull << 47)) != 0;   // VF_NORMAL
+					const bool hasTan = (vdesc & (1ull << 48)) != 0;    // VF_TANGENT
 					const bool hasColor = (vdesc & (1ull << 49)) != 0;  // VF_COLORS
 					const std::size_t normOffset = static_cast<std::size_t>(((vdesc >> 16) & 0x0Fu) * 4u);
+					const std::size_t tanOffset = static_cast<std::size_t>(((vdesc >> 20) & 0x0Fu) * 4u);
 					const std::size_t colorOffset = static_cast<std::size_t>(((vdesc >> 24) & 0x0Fu) * 4u);
 					const bool readNorm = hasNorm && (normOffset + 4 <= vStride);
+					const bool readTan = hasTan && (tanOffset + 4 <= vStride);
 					const bool readColor = hasColor && (colorOffset + 4 <= vStride);
 					a_outHasNormals = readNorm;
+					a_outHasTangents = readTan;
 					a_outHasColors = readColor;
 
 					a_outVerts.reserve(numVerts);
@@ -448,6 +476,7 @@ namespace SGC::GrassMeshCache
 						MeshVertex mv{};
 						mv.norm[0] = 0.0f; mv.norm[1] = 0.0f; mv.norm[2] = 1.0f;
 						mv.color[0] = 1.0f; mv.color[1] = 1.0f; mv.color[2] = 1.0f; mv.color[3] = 1.0f;
+						mv.tan[0] = 1.0f; mv.tan[1] = 0.0f; mv.tan[2] = 0.0f;
 						if (fullPrec) {
 							std::memcpy(mv.pos, vp, 12);
 						} else {
@@ -477,6 +506,18 @@ namespace SGC::GrassMeshCache
 								mv.norm[0] = nx * invLen;
 								mv.norm[1] = ny * invLen;
 								mv.norm[2] = nz * invLen;
+							}
+						}
+						if (readTan) {
+							const float tx = (static_cast<float>(vp[tanOffset + 0]) / 255.0f) * 2.0f - 1.0f;
+							const float ty = (static_cast<float>(vp[tanOffset + 1]) / 255.0f) * 2.0f - 1.0f;
+							const float tz = (static_cast<float>(vp[tanOffset + 2]) / 255.0f) * 2.0f - 1.0f;
+							const float tLenSq = tx * tx + ty * ty + tz * tz;
+							if (tLenSq > 0.01f) {
+								const float invTLen = 1.0f / std::sqrt(tLenSq);
+								mv.tan[0] = tx * invTLen;
+								mv.tan[1] = ty * invTLen;
+								mv.tan[2] = tz * invTLen;
 							}
 						}
 						if (readColor) {
@@ -521,12 +562,16 @@ namespace SGC::GrassMeshCache
 			std::string diffuse;
 			bool hasNorms = false;
 			bool hasColors = false;
-			if (!ReadVfsFile(fullNif, nifBytes) || !ParseGrassNif(nifBytes, verts, inds, diffuse, hasNorms, hasColors)) {
+			bool hasTangents = false;
+			float alphaRef = 0.22f;
+			if (!ReadVfsFile(fullNif, nifBytes) || !ParseGrassNif(nifBytes, verts, inds, diffuse, hasNorms, hasColors, hasTangents, alphaRef)) {
 				REX::WARN("SGC [MeshCache]: failed to load NIF '{}', using fallback tuft"sv, fullNif);
 				return &cache_.emplace(a_nifPath, std::move(mesh)).first->second;
 			}
 			mesh.hasVertexNormals = hasNorms;
 			mesh.hasVertexColors = hasColors;
+			mesh.hasVertexTangents = hasTangents;
+			mesh.alphaTestRef = alphaRef;
 
 			D3D11_BUFFER_DESC vbd{};
 			vbd.ByteWidth = static_cast<UINT>(verts.size() * sizeof(MeshVertex));
@@ -586,9 +631,9 @@ namespace SGC::GrassMeshCache
 			}
 
 			mesh.valid = true;
-			REX::INFO("SGC [MeshCache]: loaded '{}' ({} verts, {} tris, diffuse='{}', srv={}, norm={}, vNorm={}, vCol={})"sv,
+			REX::INFO("SGC [MeshCache]: loaded '{}' ({} verts, {} tris, diffuse='{}', srv={}, norm={}, vNorm={}, vCol={}, vTan={}, aRef={:.2f})"sv,
 				fullNif, verts.size(), inds.size() / 3, mesh.diffusePath.empty() ? "none" : mesh.diffusePath,
-				mesh.diffuseSRV != nullptr, mesh.normalSRV != nullptr, mesh.hasVertexNormals, mesh.hasVertexColors);
+				mesh.diffuseSRV != nullptr, mesh.normalSRV != nullptr, mesh.hasVertexNormals, mesh.hasVertexColors, mesh.hasVertexTangents, mesh.alphaTestRef);
 			return &cache_.emplace(a_nifPath, std::move(mesh)).first->second;
 		}
 

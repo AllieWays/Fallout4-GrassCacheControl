@@ -400,7 +400,7 @@ def collect_static_exclusions(
     lo: LoadOrder,
     target_worlds: list[str],
     static_bounds: dict[int, StaticBound],
-    margin: float = 8.0,
+    margin: float = 28.0,
 ) -> dict[str, dict[tuple[int, int], list[ExclusionBox]]]:
     """Collect winning placed REFR footprints bucketed by overlapped cell (x, y)."""
     targets_map = {w.lower(): w for w in target_worlds}
@@ -1092,7 +1092,7 @@ def main() -> int:
     ap.add_argument("--max-grass-types", type=int, default=0, help="0 = use season default (Seasons Change)")
     ap.add_argument("--water-margin", type=float, default=24.0, help="Keep grass at least N units above water height (default 24.0)")
     ap.add_argument("--allow-underwater", action="store_true", help="Include underwater/shoreline grass types (e.g. kelp/river grass)")
-    ap.add_argument("--object-margin", type=float, default=8.0, help="Padding around static object exclusion boxes (default 8.0)")
+    ap.add_argument("--object-margin", type=float, default=28.0, help="Padding around static object exclusion boxes (default 28.0)")
     ap.add_argument("--no-object-exclude", action="store_true", help="Disable static object exclusion (No Grass In Objects)")
     ap.add_argument("--season-rules", default="", help="Optional path to season_rules.json (auto-loads next to script if present)")
     ap.add_argument("--benchmark-log", default="", help="Optional path to persistent GrassCacheBusters-Benchmark.log")

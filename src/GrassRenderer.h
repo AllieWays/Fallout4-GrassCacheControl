@@ -55,8 +55,8 @@ struct alignas(16) FrameCB
 		float depthInfo[4]{ 1920.0f, 1080.0f, 0.0f, 0.0f };   // xy = depthSRV w,h; z = debugBands; w = ambient
 		float actors[6][4]{};                                  // xyz = foot worldPos, w = bend radius (0 = unused)
 		float reactParams[4]{ 62.0f, 30.0f, 4.0f, 1.0f };      // x = bendStrength, y = bendFlatten, z = windStrength, w = hdrBrightness
-		float backendInfo[4]{ 0.0f, 0.0f, 0.0f, 0.0f };        // x = hasCS (b5 live), y = hasENB, z = pipboyLightOn, w = 0
-		float lodParams[4]{ 2.0f, 1.0f, 0.12f, 0.0f };         // x = midFarBrightness, y = fogBlend, z = pipboyLight, w = 0
+		float backendInfo[4]{ 0.0f, 0.0f, 0.0f, 0.22f };       // x = hasCS (b5 live), y = hasENB, z = pipboyLightOn, w = alphaTestRef
+		float lodParams[4]{ 1.0f, 0.65f, 0.12f, 0.0f };        // x = midFarBrightness, y = fogBlend, z = pipboyLight, w = hasNormMap (bit 0) / hasTan (negative? no, use separate check below)
 	};
 
 	struct TuftVertex
@@ -65,6 +65,7 @@ struct alignas(16) FrameCB
 		float uv[2];
 		float norm[3];
 		float color[4];
+		float tan[3];
 	};
 
 	struct GpuInstance
@@ -138,6 +139,7 @@ struct VSIn
     float2 uv    : TEXCOORD0;
     float3 norm  : NORMAL;
     float4 color : COLOR0;
+    float3 tan   : TANGENT;
     float4 row0  : INSTANCE0;
     float4 row1  : INSTANCE1;
     float4 row2  : INSTANCE2;
@@ -154,6 +156,7 @@ struct PSIn
     float  tintVar : TEXCOORD4;
     float3 vnorm   : TEXCOORD5;
     float3 vcol    : TEXCOORD6;
+    float3 vtan    : TEXCOORD7;
 };
 
 float InstanceHash(float2 p)
@@ -222,6 +225,12 @@ PSIn VSMain(VSIn input)
     float wnLen = dot(wn, wn);
     o.vnorm = (wnLen > 1e-4) ? (wn * rsqrt(wnLen)) : float3(0.0, 0.0, 1.0);
     o.vcol = clamp(input.color.rgb, 0.15, 1.0);
+    float3 wt = float3(
+        dot(input.row0.xyz, input.tan),
+        dot(input.row1.xyz, input.tan),
+        dot(input.row2.xyz, input.tan));
+    float wtLen = dot(wt, wt);
+    o.vtan = (wtLen > 1e-4) ? (wt * rsqrt(wtLen)) : float3(1.0, 0.0, 0.0);
     return o;
 }
 
@@ -292,7 +301,8 @@ float4 PSMain(PSIn input) : SV_TARGET
     {
         float4 tex = gDiffuse.Sample(gColorSamp, input.uv);
         float alpha = tex.a * input.fade;
-        if (alpha < 0.22)
+        float alphaRef = (gBackend.w > 0.05) ? gBackend.w : 0.22;
+        if (alpha < alphaRef)
             discard;
         float3 baseCol = lerp(tex.rgb, pow(max(tex.rgb, 0.0), 2.2), isLinearHDR);
         float3 fogLinear = lerp(fogCol, pow(max(fogCol, 0.0), 2.2), isLinearHDR);
@@ -333,9 +343,20 @@ float4 PSMain(PSIn input) : SV_TARGET
                     float3 N = baseN;
                     if (isNear && gLodParams.w > 0.5)
                     {
-                        // Real BC5/DDS normal map micro-relief layered onto vertex normal (Tier 0 Near only).
+                        // Real BC5/DDS normal map micro-relief (Tier 0 Near only): TBN tangent-space when NIF carries VF_TANGENT.
                         float2 nxy = gNormal.Sample(gColorSamp, input.uv).xy * 2.0 - 1.0;
-                        N = normalize(baseN + float3(nxy.x * 0.55, nxy.y * 0.55, 0.0));
+                        if (gLodParams.w > 1.5)
+                        {
+                            float3 T = normalize(input.vtan - baseN * dot(baseN, input.vtan) + float3(1e-5, 0.0, 0.0));
+                            float3 B = cross(baseN, T);
+                            float nz = sqrt(saturate(1.0 - dot(nxy, nxy)));
+                            float3 tn = normalize(T * (nxy.x * 0.70) + B * (nxy.y * 0.70) + baseN * nz);
+                            N = normalize(lerp(baseN, tn, 0.75));
+                        }
+                        else
+                        {
+                            N = normalize(baseN + float3(nxy.x * 0.55, nxy.y * 0.55, 0.0));
+                        }
                     }
                     // Wide wrapped N.L keeps sunset/low-sun backside blades from crushing black.
                     float ndl = saturate(dot(N, L) * 0.40 + 0.60);
@@ -689,6 +710,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 				{ "TEXCOORD",  0, DXGI_FORMAT_R32G32_FLOAT,       0, 12, D3D11_INPUT_PER_VERTEX_DATA,   0 },
 				{ "NORMAL",    0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 20, D3D11_INPUT_PER_VERTEX_DATA,   0 },
 				{ "COLOR",     0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA,   0 },
+				{ "TANGENT",   0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 48, D3D11_INPUT_PER_VERTEX_DATA,   0 },
 				{ "INSTANCE",  0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0,  D3D11_INPUT_PER_INSTANCE_DATA, 1 },
 				{ "INSTANCE",  1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
 				{ "INSTANCE",  2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
@@ -709,10 +731,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 				const float dx = std::cos(ang) * w;
 				const float dy = std::sin(ang) * w;
 				const std::uint16_t base = static_cast<std::uint16_t>(verts.size());
-				verts.push_back({ { -dx, -dy, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } });
-				verts.push_back({ {  dx,  dy, 0.0f }, { 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } });
-				verts.push_back({ { -dx, -dy, h    }, { 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } });
-				verts.push_back({ {  dx,  dy, h    }, { 1.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } });
+				verts.push_back({ { -dx, -dy, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f } });
+				verts.push_back({ {  dx,  dy, 0.0f }, { 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f } });
+				verts.push_back({ { -dx, -dy, h    }, { 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f } });
+				verts.push_back({ {  dx,  dy, h    }, { 1.0f, 1.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 1.0f, 0.0f, 0.0f } });
 				inds.push_back(base + 0); inds.push_back(base + 1); inds.push_back(base + 2);
 				inds.push_back(base + 1); inds.push_back(base + 3); inds.push_back(base + 2);
 			}
@@ -1344,7 +1366,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 				}
 
 				cb.screenInfo[3] = useTex ? 1.0f : 0.0f;
-				cb.lodParams[3] = useNorm ? 1.0f : 0.0f;
+				cb.backendInfo[3] = useReal ? br.mesh->alphaTestRef : 0.22f;
+				cb.lodParams[3] = useNorm ? ((br.mesh->hasVertexTangents) ? 2.0f : 1.0f) : 0.0f;
 				if (SUCCEEDED(ctx->Map(frameCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
 					std::memcpy(mapped.pData, &cb, sizeof(cb));
 					ctx->Unmap(frameCB_.Get(), 0);
