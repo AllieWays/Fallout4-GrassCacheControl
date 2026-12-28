@@ -534,6 +534,31 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ID3D11DepthStencilView* a_pDSV)
 		{
 			auto& self = GetSingleton();
+
+			// Fallback trigger: if this frame rendered into rt0=10 (sawRt10RW_=true) and we are now
+			// switching AWAY from rt0=10 without ever seeing an RO bind (e.g. engine skipped the RO pass
+			// on this camera angle), draw grass into the finished rt0=10 HDR buffer right before post-process!
+			if (!self.inDraw_ && !self.drewThisFrame_ && self.sawRt10RW_ &&
+				self.resolvedDepthIdx_ >= 0 && self.resolvedDepthIdx_ < 13 &&
+				self.lastRt10RTV_ && self.lastRt10DSV_) {
+				const int targetBind = self.cfg_ ? self.cfg_->distantPassBind : 0;
+				if (targetBind <= 0) {
+					auto* rd = RE::BSGraphics::RendererData::GetSingleton();
+					const bool stillOnRt10 = (rd && rd->renderTargets[10].rtView &&
+						a_numViews == 1 && a_ppRTVs && a_ppRTVs[0] == rd->renderTargets[10].rtView);
+					if (!stillOnRt10) {
+						self.inDraw_ = true;
+						const bool drew = self.RenderFrame(nullptr, self.lastRt10RTV_, self.lastRt10DSV_,
+							static_cast<UINT>(self.depthW_), static_cast<UINT>(self.depthH_), true);
+						self.inDraw_ = false;
+						if (drew) {
+							self.drewThisFrame_ = true;
+							++self.fallbackDraws_;
+						}
+					}
+				}
+			}
+
 			self.realOMSetRT_(a_ctx, a_numViews, a_ppRTVs, a_pDSV);
 
 			if (self.inDraw_ || self.drewThisFrame_ || self.resolvedDepthIdx_ < 0 || self.resolvedDepthIdx_ >= 13) {
@@ -558,6 +583,8 @@ float4 PSMain(PSIn input) : SV_TARGET
 			++self.rt10BindSeq_;
 			if (isRW) {
 				self.sawRt10RW_ = true;
+				self.lastRt10RTV_ = a_ppRTVs[0];
+				self.lastRt10DSV_ = dt.dsViewReadOnlyDepth[0] ? dt.dsViewReadOnlyDepth[0] : a_pDSV;
 			}
 			const int targetBind = self.cfg_ ? self.cfg_->distantPassBind : 0;
 			const bool match = (targetBind > 0)
@@ -585,14 +612,16 @@ float4 PSMain(PSIn input) : SV_TARGET
 				const auto now = std::chrono::steady_clock::now();
 				if (now - self.lastMissLog_ >= std::chrono::seconds(2)) {
 					self.lastMissLog_ = now;
-					REX::WARN("SGC [Renderer]: skipped {} frame(s) (last: rt10Binds={}, sawRW={}, reason='{}')"sv,
-						self.missedFrames_, self.lastMissBinds_, self.lastMissSawRW_, self.lastSkipReason_);
+					REX::WARN("SGC [Renderer]: skipped {} frame(s) (last: rt10Binds={}, sawRW={}, reason='{}', fallbackDraws={})"sv,
+						self.missedFrames_, self.lastMissBinds_, self.lastMissSawRW_, self.lastSkipReason_, self.fallbackDraws_);
 					self.missedFrames_ = 0;
 				}
 			}
 			self.drewThisFrame_ = false;
 			self.sawRt10RW_ = false;
 			self.rt10BindSeq_ = 0;
+			self.lastRt10RTV_ = nullptr;
+			self.lastRt10DSV_ = nullptr;
 			self.lastSkipReason_ = "noMatch";
 			if (!self.depthProbed_) {
 				self.RenderFrame(a_sc, nullptr, nullptr, 0, 0, false);
@@ -1379,8 +1408,11 @@ float4 PSMain(PSIn input) : SV_TARGET
 		float lastSnapDensity_ = -1.0f;
 		bool instanceVBDirty_ = true;
 		std::uint32_t missedFrames_ = 0;
+		std::uint32_t fallbackDraws_ = 0;
 		int lastMissBinds_ = 0;
 		bool lastMissSawRW_ = false;
+		ID3D11RenderTargetView* lastRt10RTV_ = nullptr;
+		ID3D11DepthStencilView* lastRt10DSV_ = nullptr;
 		const char* lastSkipReason_ = "noMatch";
 		std::chrono::steady_clock::time_point lastMissLog_{};
 	};
