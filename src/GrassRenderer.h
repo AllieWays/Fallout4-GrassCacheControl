@@ -126,6 +126,7 @@ cbuffer CSSharedData : register(b5)
 
 Texture2D<float>  gSceneDepth : register(t0);
 Texture2D<float4> gDiffuse    : register(t1);
+Texture2D<float4> gNormal     : register(t2);
 SamplerState      gDepthSamp  : register(s0);
 SamplerState      gColorSamp  : register(s1);
 
@@ -313,8 +314,15 @@ float4 PSMain(PSIn input) : SV_TARGET
                 if (isNear || isMid)
                 {
                     float3 L = normalize(cs_DirLightDirection.xyz + float3(0.0, 0.0, 0.0001));
+                    float3 N = float3(0.0, 0.0, 1.0);
+                    if (isNear && gLodParams.w > 0.5)
+                    {
+                        // Real BC5/DDS normal map micro-relief (Tier 0 Near only; zero cost on Mid/Far).
+                        float2 nxy = gNormal.Sample(gColorSamp, input.uv).xy * 2.0 - 1.0;
+                        N = normalize(float3(nxy.x * 0.65, nxy.y * 0.65, 1.0));
+                    }
                     // Wide wrapped N.L keeps sunset/low-sun backside blades from crushing black.
-                    float ndl = saturate(dot(float3(0.0, 0.0, 1.0), L) * 0.40 + 0.60);
+                    float ndl = saturate(dot(N, L) * 0.40 + 0.60);
                     float3 liveLight = amb + dirCol * (0.55 * ndl + 0.20);
                     float bladeAO = lerp(0.50, 1.0, tipMask);
                     col = baseCol * liveLight * bladeAO * expScale * 0.55 * tierMult;
@@ -394,7 +402,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 		ID3D11Buffer* vsCB = nullptr;
 		ID3D11Buffer* psCB = nullptr;
 		ID3D11Buffer* psCB5 = nullptr;
-		ID3D11ShaderResourceView* psSRV[2]{};
+		ID3D11ShaderResourceView* psSRV[3]{};
 		ID3D11SamplerState* psSamp[2]{};
 		ID3D11Buffer* vb[2]{};
 		UINT vbStrides[2]{};
@@ -418,7 +426,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ctx->VSGetConstantBuffers(0, 1, &vsCB);
 			ctx->PSGetConstantBuffers(0, 1, &psCB);
 			ctx->PSGetConstantBuffers(5, 1, &psCB5);
-			ctx->PSGetShaderResources(0, 2, psSRV);
+			ctx->PSGetShaderResources(0, 3, psSRV);
 			ctx->PSGetSamplers(0, 2, psSamp);
 			ctx->IAGetVertexBuffers(0, 2, vb, vbStrides, vbOffsets);
 			ctx->IAGetIndexBuffer(&ib, &ibFmt, &ibOffset);
@@ -439,7 +447,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ctx->VSSetConstantBuffers(0, 1, &vsCB);
 			ctx->PSSetConstantBuffers(0, 1, &psCB);
 			ctx->PSSetConstantBuffers(5, 1, &psCB5);
-			ctx->PSSetShaderResources(0, 2, psSRV);
+			ctx->PSSetShaderResources(0, 3, psSRV);
 			ctx->PSSetSamplers(0, 2, psSamp);
 			ctx->IASetVertexBuffers(0, 2, vb, vbStrides, vbOffsets);
 			ctx->IASetIndexBuffer(ib, ibFmt, ibOffset);
@@ -1206,18 +1214,24 @@ float4 PSMain(PSIn input) : SV_TARGET
 			for (const auto& br : ranges) {
 				const bool useReal = (br.mesh && br.mesh->valid);
 				const bool useTex = (useReal && br.mesh->diffuseSRV != nullptr);
+				const bool useNorm = (useTex && br.mesh->normalSRV != nullptr);
 				if (useReal) {
 					++realMeshBatches;
 				}
 
 				cb.screenInfo[3] = useTex ? 1.0f : 0.0f;
+				cb.lodParams[3] = useNorm ? 1.0f : 0.0f;
 				if (SUCCEEDED(ctx->Map(frameCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
 					std::memcpy(mapped.pData, &cb, sizeof(cb));
 					ctx->Unmap(frameCB_.Get(), 0);
 				}
 
-				ID3D11ShaderResourceView* srvs[2]{ depthSRV, useTex ? br.mesh->diffuseSRV.Get() : nullptr };
-				ctx->PSSetShaderResources(0, 2, srvs);
+				ID3D11ShaderResourceView* srvs[3]{
+					depthSRV,
+					useTex ? br.mesh->diffuseSRV.Get() : nullptr,
+					useNorm ? br.mesh->normalSRV.Get() : nullptr
+				};
+				ctx->PSSetShaderResources(0, 3, srvs);
 
 				ID3D11Buffer* vbs[2]{ useReal ? br.mesh->vb.Get() : tuftVB_.Get(), instanceVB_.Get() };
 				UINT strides[2]{ sizeof(TuftVertex), sizeof(GpuInstance) };

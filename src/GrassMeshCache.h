@@ -33,6 +33,8 @@ namespace SGC::GrassMeshCache
 		UINT                               indexCount = 0;
 		ComPtr<ID3D11ShaderResourceView>   diffuseSRV;
 		std::string                        diffusePath;
+		ComPtr<ID3D11ShaderResourceView>   normalSRV;
+		std::string                        normalPath;
 	};
 
 	inline float HalfToFloat(std::uint16_t h) noexcept
@@ -523,11 +525,28 @@ namespace SGC::GrassMeshCache
 				if (!texOk) {
 					REX::WARN("SGC [MeshCache]: tex fail '{}' (VFS readOk={} bytes={}, BA2 miss)"sv, texPath, readOk, ddsBytes.size());
 				}
+				// Derive matching normal map (*_d.dds -> *_n.dds) for Tier-0 near grass relief lighting (BC5/BC7 native).
+				std::string normPath = texPath;
+				std::string normLow = normPath;
+				std::transform(normLow.begin(), normLow.end(), normLow.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+				const auto dPos = normLow.rfind("_d.dds");
+				if (dPos != std::string::npos) {
+					normPath.replace(dPos, 6, "_n.dds");
+					std::vector<std::uint8_t> normBytes;
+					bool normOk = ReadVfsFile(normPath, normBytes) && CreateTextureFromDDS(a_dev, normBytes, mesh.normalSRV);
+					if (!normOk) {
+						normOk = ba2Tex_.LoadTextureSRV(a_dev, normPath, mesh.normalSRV);
+					}
+					if (normOk) {
+						mesh.normalPath = normPath;
+					}
+				}
 			}
 
 			mesh.valid = true;
-			REX::INFO("SGC [MeshCache]: loaded '{}' ({} verts, {} tris, diffuse='{}', srv={})"sv,
-				fullNif, verts.size(), inds.size() / 3, mesh.diffusePath.empty() ? "none" : mesh.diffusePath, mesh.diffuseSRV != nullptr);
+			REX::INFO("SGC [MeshCache]: loaded '{}' ({} verts, {} tris, diffuse='{}', srv={}, norm={})"sv,
+				fullNif, verts.size(), inds.size() / 3, mesh.diffusePath.empty() ? "none" : mesh.diffusePath,
+				mesh.diffuseSRV != nullptr, mesh.normalSRV != nullptr);
 			return &cache_.emplace(a_nifPath, std::move(mesh)).first->second;
 		}
 
