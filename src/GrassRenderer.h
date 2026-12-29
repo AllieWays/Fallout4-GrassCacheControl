@@ -330,7 +330,9 @@ float4 PSMain(PSIn input) : SV_TARGET
         {
             // Live FO4 Community Shaders SharedData (b5): matches dust storms, radstorms, fog, sunrise, and midnight!
             float3 amb = max(float3(cs_AmbientSHR.x, cs_AmbientSHG.x, cs_AmbientSHB.x) * 0.28209479, 0.0) * 0.50;
-            float3 dirCol = max(cs_DirLightColor.rgb, 0.0);
+            // Attenuate unshadowed direct sun during low-angle dusk/dawn so shadowed valleys don't glow orange.
+            float duskDirScale = smoothstep(0.05, 0.72, ambient);
+            float3 dirCol = max(cs_DirLightColor.rgb, 0.0) * (0.18 + 0.82 * duskDirScale);
             float expScale = clamp(cs_PreExposure > 0.001 ? cs_PreExposure : 1.0, 0.5, 4.0);
             float lightLum = dot(amb + dirCol, float3(0.2126, 0.7152, 0.0722));
             if (lightLum > 0.0005)
@@ -360,7 +362,7 @@ float4 PSMain(PSIn input) : SV_TARGET
                     }
                     // Wide wrapped N.L keeps sunset/low-sun backside blades from crushing black.
                     float ndl = saturate(dot(N, L) * 0.40 + 0.60);
-                    float3 liveLight = amb + dirCol * (0.55 * ndl + 0.20);
+                    float3 liveLight = amb + dirCol * (0.35 * ndl + 0.08);
                     float bladeAO = lerp(0.32, 1.0, tipMask);
                     col = baseCol * liveLight * bladeAO * expScale * 0.30 * tierMult;
                     if (isNear)
@@ -368,7 +370,7 @@ float4 PSMain(PSIn input) : SV_TARGET
                         // Soft backlit subsurface translucency through sunset blades.
                         float3 V = normalize(gEyePos - input.wpos);
                         float sss = pow(saturate(dot(-V, L) * 0.5 + 0.5), 2.0) * (0.35 + 0.65 * tipMask);
-                        col += baseCol * dirCol * (sss * 0.09 * expScale * userMult);
+                        col += baseCol * dirCol * (sss * 0.07 * expScale * userMult);
                     }
                     // Luminance-preserving Reinhard shoulder keeps real grass hue/saturation in bright sun.
                     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
@@ -379,7 +381,7 @@ float4 PSMain(PSIn input) : SV_TARGET
                     // Tier 2 (Far): vertex-normal directional light blended gently into live sky ambient with distance.
                     float3 L = normalize(cs_DirLightDirection.xyz + float3(0.0, 0.0, 0.0001));
                     float ndl = saturate(dot(baseN, L) * 0.35 + 0.65);
-                    float3 dirLight = amb + dirCol * (0.55 * ndl + 0.15);
+                    float3 dirLight = amb + dirCol * (0.35 * ndl + 0.08);
                     float3 skyAmbLight = amb * 1.15;
                     float3 farLight = lerp(dirLight, skyAmbLight, saturate(fogFactor * 0.55 * fogBlend));
                     col = baseCol * farLight * expScale * 0.30 * tierMult;
