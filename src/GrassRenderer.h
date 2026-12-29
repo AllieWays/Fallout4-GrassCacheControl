@@ -629,10 +629,13 @@ float4 PSMain(PSIn input) : SV_TARGET
 				++self.traceCount_;
 			}
 
-			// Option A (default, targetBind <= 0): draw on exit of rt0=10 (first switch away after sawRt10RW_ && rt10BindSeq_ >= 2).
-			// Known rock-solid: visible on monitor 100% of frames, zero strobe, zero skipped frames!
-			// (a_pDSV == nullptr fired too late — after rt0=10 had already been copied out to display.)
-			if (!self.inDraw_ && !self.drewThisFrame_ && self.sawRt10RW_ && self.rt10BindSeq_ >= 2 &&
+			// Option A (default, targetBind <= 0): draw on exit of rt0=10 AFTER the forward-transparent RO phase
+			// (sawRt10RO_ == true). [RTTrace] proved:
+			//   - binds 1..56 are rt0=10 RW + numRTV=8 MRT composite (old !stillOnRt10 fired here, BEFORE water!)
+			//   - binds 57..188 are rt0=10 numRTV=1 dsv=RO (BSWaterShader + UnifiedWater + rain + fog!)
+			// Waiting until sawRt10RO_ finishes and switches away from rt0=10 guarantees 0 water ribbons,
+			// 0 bind-count strobe, and draws strictly before display copy!
+			if (!self.inDraw_ && !self.drewThisFrame_ && self.sawRt10RO_ &&
 				self.resolvedDepthIdx_ >= 0 && self.resolvedDepthIdx_ < 13 &&
 				self.lastRt10RTV_ && self.lastRt10DSV_) {
 				bool inVats = false;
@@ -700,6 +703,11 @@ float4 PSMain(PSIn input) : SV_TARGET
 				self.lastRt10RTV_ = a_ppRTVs[0];
 				self.lastRt10DSV_ = dt.dsViewReadOnlyDepth[0] ? dt.dsViewReadOnlyDepth[0] : a_pDSV;
 			}
+			if (isRO && self.sawRt10RW_) {
+				self.sawRt10RO_ = true;
+				self.lastRt10RTV_ = a_ppRTVs[0];
+				self.lastRt10DSV_ = a_pDSV;
+			}
 			const int targetBind = self.cfg_ ? self.cfg_->distantPassBind : 0;
 			// Option A (default, targetBind <= 0): draw on exit of rt0=10 (post-water, pre-postprocess/tonemap)
 			// so overhanging grass never gets refracted into the riverbed by the water shader!
@@ -740,6 +748,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			self.lastFrameRt10Binds_ = self.rt10BindSeq_;
 			self.drewThisFrame_ = false;
 			self.sawRt10RW_ = false;
+			self.sawRt10RO_ = false;
 			self.rt10BindSeq_ = 0;
 			self.lastRt10RTV_ = nullptr;
 			self.lastRt10DSV_ = nullptr;
@@ -1492,6 +1501,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 		bool inDraw_ = false;
 		bool drewThisFrame_ = false;
 		bool sawRt10RW_ = false;
+		bool sawRt10RO_ = false;
 		int rt10BindSeq_ = 0;
 		bool resourcesReady_ = false;
 		bool depthProbed_ = false;
