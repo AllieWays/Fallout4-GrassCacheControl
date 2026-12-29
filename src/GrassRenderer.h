@@ -1264,14 +1264,12 @@ float4 PSMain(PSIn input) : SV_TARGET
 				vp.MaxDepth = 1.0f;
 			}
 			if (a_hardwareDepth && dIdx >= 0 && dIdx < 13) {
-				// NEVER inherit the 1st-person weapon depth range (0.00..0.01)!
-				// Always enforce the world depth range (0.01..1.00) so grass tests properly against walls/roads/props.
-				if (vp.MaxDepth < 0.99f) {
-					vp.MinDepth = 0.01f;
-					vp.MaxDepth = 1.00f;
-				}
+				// ALWAYS enforce Fallout 4's world depth range (0.01..1.00) on hardware-depth passes!
+				// Post-process passes inherit 0.00..1.00 and 1st-person weapon passes use 0.00..0.01 — neither matches DST[3].
+				vp.MinDepth = 0.01f;
+				vp.MaxDepth = 1.00f;
 				// Record any genuine world-depth sub-rect viewport we observe from the engine.
-				if (vp.Width > 0.0f && vp.Height > 0.0f && vp.MaxDepth >= 0.99f && (vp.Width < targetW - 2.0f || vp.Height < targetH - 2.0f)) {
+				if (vp.Width > 0.0f && vp.Height > 0.0f && (vp.Width < targetW - 2.0f || vp.Height < targetH - 2.0f)) {
 					if (!hasSubVp_ || static_cast<int>(vp.Width) != static_cast<int>(subVp_.Width) || static_cast<int>(vp.Height) != static_cast<int>(subVp_.Height)) {
 						subVp_ = vp;
 						hasSubVp_ = true;
