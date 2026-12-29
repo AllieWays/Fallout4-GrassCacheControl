@@ -334,7 +334,15 @@ float4 PSMain(PSIn input) : SV_TARGET
             float duskDirScale = smoothstep(0.05, 0.72, ambient);
             float3 dirCol = max(cs_DirLightColor.rgb, 0.0) * (0.18 + 0.82 * duskDirScale);
             float expScale = clamp(cs_PreExposure > 0.001 ? cs_PreExposure : 1.0, 0.5, 4.0);
-            float lightLum = dot(amb + dirCol, float3(0.2126, 0.7152, 0.0722));
+            float ambLum = dot(amb, float3(0.2126, 0.7152, 0.0722));
+            float dirLum = dot(dirCol, float3(0.2126, 0.7152, 0.0722));
+            // Natural overcast/rain/fog factor derived solely from live sky-vs-sun irradiance (no hardcoded weather IDs).
+            float weatherGloom = saturate(1.0 - dirLum / (ambLum * 2.5 + 0.05));
+            float wxFogStart = lerp(4000.0, 2000.0, weatherGloom);
+            float wxFogSpan  = lerp(14000.0, 9500.0, weatherGloom);
+            float wxFog = saturate((input.dist - wxFogStart) / wxFogSpan);
+            fogFactor = wxFog * wxFog * (3.0 - 2.0 * wxFog);
+            float lightLum = ambLum + dirLum;
             if (lightLum > 0.0005)
             {
                 // Upward-biased NIF vertex normal keeps clump lighting coherent without harsh flat cards.
@@ -378,12 +386,12 @@ float4 PSMain(PSIn input) : SV_TARGET
                 }
                 else
                 {
-                    // Tier 2 (Far): vertex-normal directional light blended gently into live sky ambient with distance.
+                    // Tier 2 (Far): blend gently into slightly dimmed sky ambient so distant grass never brightens in fog/rain.
                     float3 L = normalize(cs_DirLightDirection.xyz + float3(0.0, 0.0, 0.0001));
                     float ndl = saturate(dot(baseN, L) * 0.35 + 0.65);
                     float3 dirLight = amb + dirCol * (0.35 * ndl + 0.08);
-                    float3 skyAmbLight = amb * 1.15;
-                    float3 farLight = lerp(dirLight, skyAmbLight, saturate(fogFactor * 0.55 * fogBlend));
+                    float3 skyAmbLight = amb * 0.90;
+                    float3 farLight = lerp(dirLight, skyAmbLight, saturate(fogFactor * 0.65 * fogBlend));
                     col = baseCol * farLight * expScale * 0.30 * tierMult;
                     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
                     col *= 1.0 / (1.0 + lum * 0.55);
@@ -643,9 +651,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 				self.lastRt10DSV_ = dt.dsViewReadOnlyDepth[0] ? dt.dsViewReadOnlyDepth[0] : a_pDSV;
 			}
 			const int targetBind = self.cfg_ ? self.cfg_->distantPassBind : 0;
-			const bool match = (targetBind > 0)
-				? (self.rt10BindSeq_ == targetBind)
-				: (self.sawRt10RW_ && isRO);  // #44: first RO rt0=10 AFTER #40 RW (post-sky/clear!)
+			// Option A (default, targetBind <= 0): draw on exit of rt0=10 (post-water, pre-postprocess/tonemap)
+			// so overhanging grass never gets refracted into the riverbed by the water shader!
+			const bool match = (targetBind > 0) && (self.rt10BindSeq_ == targetBind);
 			if (match) {
 				self.inDraw_ = true;
 				// If target bind used RW DSV, still bind RO DSV so DepthWriteMask=ZERO stays safe.
