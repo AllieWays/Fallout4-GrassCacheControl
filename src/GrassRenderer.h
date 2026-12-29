@@ -588,6 +588,27 @@ float4 PSMain(PSIn input) : SV_TARGET
 		}
 
 	private:
+		static int ResolveRTIndex(RE::BSGraphics::RendererData* a_rd, ID3D11RenderTargetView* a_rtv)
+		{
+			if (!a_rtv || !a_rd) return -1;
+			if (a_rtv == a_rd->renderWindow[0].swapChainRenderTarget.rtView) return -2;
+			for (int i = 0; i < 65; ++i) {
+				if (a_rd->renderTargets[i].rtView == a_rtv) return i;
+			}
+			return -99;
+		}
+
+		static const char* DsvKindStr(RE::BSGraphics::RendererData* a_rd, int a_depthIdx, ID3D11DepthStencilView* a_dsv)
+		{
+			if (!a_dsv) return "null";
+			if (a_rd && a_depthIdx >= 0 && a_depthIdx < 13) {
+				const auto& dt = a_rd->depthStencilTargets[a_depthIdx];
+				if (a_dsv == dt.dsView[0]) return "RW";
+				if (a_dsv == dt.dsViewReadOnlyDepth[0]) return "RO";
+			}
+			return "other";
+		}
+
 		static void STDMETHODCALLTYPE HookedOMSetRT(
 			ID3D11DeviceContext* a_ctx,
 			UINT a_numViews,
@@ -595,6 +616,18 @@ float4 PSMain(PSIn input) : SV_TARGET
 			ID3D11DepthStencilView* a_pDSV)
 		{
 			auto& self = GetSingleton();
+
+			// One-shot full RT transition trace after sawRt10RW_ on the first live frame so we can see
+			// exact UnifiedWater / WaterEffects / composite / post-process pass order in SeasonGrassCache.log!
+			if (!self.inDraw_ && self.traceActive_ && self.sawRt10RW_ && self.traceCount_ < 48) {
+				auto* rd = RE::BSGraphics::RendererData::GetSingleton();
+				ID3D11RenderTargetView* r0 = (a_numViews >= 1 && a_ppRTVs) ? a_ppRTVs[0] : nullptr;
+				const int rtIdx = ResolveRTIndex(rd, r0);
+				const char* dsvKind = DsvKindStr(rd, self.resolvedDepthIdx_, a_pDSV);
+				REX::INFO("SGC [RTTrace]: #{} (rt10Seq={}) -> numRTV={} rt0={} dsv={} drew={}"sv,
+					self.traceCount_, self.rt10BindSeq_, a_numViews, rtIdx, dsvKind, self.drewThisFrame_);
+				++self.traceCount_;
+			}
 
 			// Option A (default, targetBind <= 0): draw on exit of rt0=10 (first switch away after sawRt10RW_ && rt10BindSeq_ >= 2).
 			// Known rock-solid: visible on monitor 100% of frames, zero strobe, zero skipped frames!
@@ -617,6 +650,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 						const bool stillOnRt10 = (rd && rd->renderTargets[10].rtView &&
 							a_numViews == 1 && a_ppRTVs && a_ppRTVs[0] == rd->renderTargets[10].rtView);
 						if (!stillOnRt10) {
+							ID3D11RenderTargetView* nextR0 = (a_numViews >= 1 && a_ppRTVs) ? a_ppRTVs[0] : nullptr;
+							self.lastExitRT_ = ResolveRTIndex(rd, nextR0);
+							self.lastExitDsv_ = DsvKindStr(rd, self.resolvedDepthIdx_, a_pDSV);
+							self.lastExitBindSeq_ = self.rt10BindSeq_;
 							self.inDraw_ = true;
 							const bool drew = self.RenderFrame(nullptr, self.lastRt10RTV_, self.lastRt10DSV_,
 								static_cast<UINT>(self.depthW_), static_cast<UINT>(self.depthH_), true);
@@ -624,6 +661,12 @@ float4 PSMain(PSIn input) : SV_TARGET
 							if (drew) {
 								self.drewThisFrame_ = true;
 								++self.fallbackDraws_;
+								if (!self.traceDone_ && !self.traceActive_) {
+									self.traceActive_ = true;
+									self.traceCount_ = 0;
+									REX::INFO("SGC [RTTrace]: starting one-shot post-exit trace (exitAtBind={}, nextRT={}, nextDsv={})"sv,
+										self.lastExitBindSeq_, self.lastExitRT_, self.lastExitDsv_);
+								}
 							}
 						}
 					}
@@ -688,6 +731,13 @@ float4 PSMain(PSIn input) : SV_TARGET
 					self.missedFrames_ = 0;
 				}
 			}
+			if (self.traceActive_) {
+				REX::INFO("SGC [RTTrace]: end-of-frame Present() (total rt10Binds={}, traceLines={}, drew={})"sv,
+					self.rt10BindSeq_, self.traceCount_, self.drewThisFrame_);
+				self.traceActive_ = false;
+				self.traceDone_ = true;
+			}
+			self.lastFrameRt10Binds_ = self.rt10BindSeq_;
 			self.drewThisFrame_ = false;
 			self.sawRt10RW_ = false;
 			self.rt10BindSeq_ = 0;
@@ -1424,11 +1474,13 @@ float4 PSMain(PSIn input) : SV_TARGET
 				const float cz = cb.viewProj[8] * px + cb.viewProj[9] * py + cb.viewProj[10] * pz + cb.viewProj[11];
 				const float cw = cb.viewProj[12] * px + cb.viewProj[13] * py + cb.viewProj[14] * pz + cb.viewProj[15];
 				const float invW = (std::abs(cw) > 1e-5f) ? (1.0f / cw) : 0.0f;
-				REX::INFO("SGC [Renderer]: Stage1B drew {} inst ({}/{} realNIF, depthSRV={}, wsCulled={}) vp=({:.0f}x{:.0f},z={:.2f}..{:.2f}) at ({:.0f},{:.0f},{:.0f}) | sample0 clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f})"sv,
+				REX::INFO("SGC [Renderer]: Stage1B drew {} inst ({}/{} realNIF, depthSRV={}, wsCulled={}) vp=({:.0f}x{:.0f},z={:.2f}..{:.2f}) at ({:.0f},{:.0f},{:.0f}) | rt10Exit=(bind {}->{}, rt={}, dsv={}, prevMax={}, draws={}, skip={}) | sample0 clipW={:.1f} ndc=({:.2f},{:.2f},{:.4f})"sv,
 					gpuInstances_.size(), realMeshBatches, cachedRanges_.size(), depthSRV != nullptr,
 					DistantGrass::RingManager::GetSingleton().GetLastWorkshopCulled(),
 					vp.Width, vp.Height, vp.MinDepth, vp.MaxDepth,
-					eye.x, eye.y, eye.z, cw, cx * invW, cy * invW, cz * invW);
+					eye.x, eye.y, eye.z,
+					lastExitBindSeq_, rt10BindSeq_, lastExitRT_, lastExitDsv_, lastFrameRt10Binds_, fallbackDraws_, missedFrames_,
+					cw, cx * invW, cy * invW, cz * invW);
 			}
 			return true;
 		}
@@ -1490,6 +1542,13 @@ float4 PSMain(PSIn input) : SV_TARGET
 		std::uint32_t missedFrames_ = 0;
 		std::uint32_t fallbackDraws_ = 0;
 		int vatsCooldownFrames_ = 0;
+		bool traceActive_ = false;
+		bool traceDone_ = false;
+		int traceCount_ = 0;
+		int lastExitBindSeq_ = 0;
+		int lastExitRT_ = -1;
+		const char* lastExitDsv_ = "none";
+		int lastFrameRt10Binds_ = 0;
 		int lastMissBinds_ = 0;
 		bool lastMissSawRW_ = false;
 		ID3D11RenderTargetView* lastRt10RTV_ = nullptr;
