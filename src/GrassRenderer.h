@@ -596,11 +596,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 		{
 			auto& self = GetSingleton();
 
-			// Fallback trigger: if this frame rendered into rt0=10 (sawRt10RW_=true) and we are now
-			// switching AWAY from rt0=10 without ever seeing an RO bind (e.g. engine skipped the RO pass
-			// on this camera angle), draw grass into the finished rt0=10 HDR buffer right before post-process!
-			// Guard against transient VATS/fade/clear passes: require >=2 rt0=10 binds and skip fallback during VATS.
-			if (!self.inDraw_ && !self.drewThisFrame_ && self.sawRt10RW_ && self.rt10BindSeq_ >= 2 &&
+			// Option A (default, targetBind <= 0): draw on the TRUE final exit of rt0=10 (using prevFrameMaxRt10Bind_)
+			// so water/refraction/CS mid-frame switches away from rt0=10 never let BSWaterShader overwrite grass!
+			const int requiredBind = std::max(2, self.prevFrameMaxRt10Bind_);
+			if (!self.inDraw_ && !self.drewThisFrame_ && self.sawRt10RW_ && self.rt10BindSeq_ >= requiredBind &&
 				self.resolvedDepthIdx_ >= 0 && self.resolvedDepthIdx_ < 13 &&
 				self.lastRt10RTV_ && self.lastRt10DSV_) {
 				bool inVats = false;
@@ -633,7 +632,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 
 			self.realOMSetRT_(a_ctx, a_numViews, a_ppRTVs, a_pDSV);
 
-			if (self.inDraw_ || self.drewThisFrame_ || self.resolvedDepthIdx_ < 0 || self.resolvedDepthIdx_ >= 13) {
+			if (self.inDraw_ || self.resolvedDepthIdx_ < 0 || self.resolvedDepthIdx_ >= 13) {
 				return;
 			}
 			if (a_numViews != 1 || !a_ppRTVs || !a_ppRTVs[0] || !a_pDSV) {
@@ -661,7 +660,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 			const int targetBind = self.cfg_ ? self.cfg_->distantPassBind : 0;
 			// Option A (default, targetBind <= 0): draw on exit of rt0=10 (post-water, pre-postprocess/tonemap)
 			// so overhanging grass never gets refracted into the riverbed by the water shader!
-			const bool match = (targetBind > 0) && (self.rt10BindSeq_ == targetBind);
+			const bool match = !self.drewThisFrame_ && (targetBind > 0) && (self.rt10BindSeq_ == targetBind);
 			if (match) {
 				self.inDraw_ = true;
 				// If target bind used RW DSV, still bind RO DSV so DepthWriteMask=ZERO stays safe.
@@ -689,6 +688,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 					self.missedFrames_ = 0;
 				}
 			}
+			self.prevFrameMaxRt10Bind_ = (self.rt10BindSeq_ >= 2) ? self.rt10BindSeq_ : 0;
 			self.drewThisFrame_ = false;
 			self.sawRt10RW_ = false;
 			self.rt10BindSeq_ = 0;
@@ -1493,6 +1493,7 @@ float4 PSMain(PSIn input) : SV_TARGET
 		std::uint32_t missedFrames_ = 0;
 		std::uint32_t fallbackDraws_ = 0;
 		int vatsCooldownFrames_ = 0;
+		int prevFrameMaxRt10Bind_ = 0;
 		int lastMissBinds_ = 0;
 		bool lastMissSawRW_ = false;
 		ID3D11RenderTargetView* lastRt10RTV_ = nullptr;
