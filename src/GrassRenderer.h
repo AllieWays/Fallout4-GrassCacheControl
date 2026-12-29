@@ -596,10 +596,11 @@ float4 PSMain(PSIn input) : SV_TARGET
 		{
 			auto& self = GetSingleton();
 
-			// Option A (default, targetBind <= 0): draw on the TRUE final exit of rt0=10 (using prevFrameMaxRt10Bind_)
-			// so water/refraction/CS mid-frame switches away from rt0=10 never let BSWaterShader overwrite grass!
-			const int requiredBind = std::max(2, self.prevFrameMaxRt10Bind_);
-			if (!self.inDraw_ && !self.drewThisFrame_ && self.sawRt10RW_ && self.rt10BindSeq_ >= requiredBind &&
+			// Option A (default, targetBind <= 0): draw when transitioning from rt0=10 (post-water, sawRt10RW_)
+			// into the FIRST fullscreen post-process / copy pass (a_pDSV == nullptr, non-rt10 RTV).
+			// Geometry/decals/BSWaterShader/refraction all bind a DSV; post-process binds nullptr DSV,
+			// so this hits 100% of frames with zero bind-count oscillation AND strictly after water finishes!
+			if (!self.inDraw_ && !self.drewThisFrame_ && self.sawRt10RW_ && self.rt10BindSeq_ >= 2 &&
 				self.resolvedDepthIdx_ >= 0 && self.resolvedDepthIdx_ < 13 &&
 				self.lastRt10RTV_ && self.lastRt10DSV_) {
 				bool inVats = false;
@@ -614,9 +615,10 @@ float4 PSMain(PSIn input) : SV_TARGET
 					const int targetBind = self.cfg_ ? self.cfg_->distantPassBind : 0;
 					if (targetBind <= 0) {
 						auto* rd = RE::BSGraphics::RendererData::GetSingleton();
-						const bool stillOnRt10 = (rd && rd->renderTargets[10].rtView &&
+						const bool isRt10 = (rd && rd->renderTargets[10].rtView &&
 							a_numViews == 1 && a_ppRTVs && a_ppRTVs[0] == rd->renderTargets[10].rtView);
-						if (!stillOnRt10) {
+						const bool isPostPass = (a_pDSV == nullptr && a_numViews >= 1 && a_ppRTVs && a_ppRTVs[0] != nullptr && !isRt10);
+						if (isPostPass) {
 							self.inDraw_ = true;
 							const bool drew = self.RenderFrame(nullptr, self.lastRt10RTV_, self.lastRt10DSV_,
 								static_cast<UINT>(self.depthW_), static_cast<UINT>(self.depthH_), true);
@@ -688,7 +690,6 @@ float4 PSMain(PSIn input) : SV_TARGET
 					self.missedFrames_ = 0;
 				}
 			}
-			self.prevFrameMaxRt10Bind_ = (self.rt10BindSeq_ >= 2) ? self.rt10BindSeq_ : 0;
 			self.drewThisFrame_ = false;
 			self.sawRt10RW_ = false;
 			self.rt10BindSeq_ = 0;
@@ -1493,7 +1494,6 @@ float4 PSMain(PSIn input) : SV_TARGET
 		std::uint32_t missedFrames_ = 0;
 		std::uint32_t fallbackDraws_ = 0;
 		int vatsCooldownFrames_ = 0;
-		int prevFrameMaxRt10Bind_ = 0;
 		int lastMissBinds_ = 0;
 		bool lastMissSawRW_ = false;
 		ID3D11RenderTargetView* lastRt10RTV_ = nullptr;
