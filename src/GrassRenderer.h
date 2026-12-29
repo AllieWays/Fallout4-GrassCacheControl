@@ -338,12 +338,12 @@ float4 PSMain(PSIn input) : SV_TARGET
             float dirLum = dot(dirCol, float3(0.2126, 0.7152, 0.0722));
             // Natural overcast/rain/fog factor derived solely from live sky-vs-sun irradiance (no hardcoded weather IDs).
             float weatherGloom = saturate(1.0 - dirLum / (ambLum * 2.5 + 0.05));
-            float wxFogStart = lerp(3800.0, 550.0, weatherGloom);
-            float wxFogSpan  = lerp(13500.0, 4800.0, weatherGloom);
+            float wxFogStart = lerp(2800.0, 450.0, weatherGloom);
+            float wxFogSpan  = lerp(12000.0, 4200.0, weatherGloom);
             float wxFog = saturate((input.dist - wxFogStart) / wxFogSpan);
             fogFactor = wxFog * wxFog * (3.0 - 2.0 * wxFog);
             // Match live FO4CS sky/fog color (full SH irradiance in gloom so distant clumps dissolve into blue rain mist instead of crushing black).
-            float3 liveFogCol = (amb * 2.0) * expScale * lerp(0.55, 1.25, weatherGloom);
+            float3 liveFogCol = (amb * 2.0) * expScale * lerp(0.80, 1.25, weatherGloom);
             float lfLum = dot(liveFogCol, float3(0.2126, 0.7152, 0.0722));
             liveFogCol *= 1.0 / (1.0 + lfLum * 0.55);
             float lightLum = ambLum + dirLum;
