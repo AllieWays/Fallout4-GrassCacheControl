@@ -343,7 +343,7 @@ float4 PSMain(PSIn input) : SV_TARGET
             float wxFog = saturate((input.dist - wxFogStart) / wxFogSpan);
             fogFactor = wxFog * wxFog * (3.0 - 2.0 * wxFog);
             // Match live FO4CS sky/fog color (full SH irradiance in gloom so distant clumps dissolve into blue rain mist instead of crushing black).
-            float3 liveFogCol = (amb * 2.0) * expScale * lerp(0.55, 1.15, weatherGloom);
+            float3 liveFogCol = (amb * 2.0) * expScale * lerp(0.55, 1.25, weatherGloom);
             float lfLum = dot(liveFogCol, float3(0.2126, 0.7152, 0.0722));
             liveFogCol *= 1.0 / (1.0 + lfLum * 0.55);
             float lightLum = ambLum + dirLum;
@@ -813,13 +813,9 @@ float4 PSMain(PSIn input) : SV_TARGET
 
 			D3D11_SAMPLER_DESC cd{};
 			cd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-			cd.AddressU = D3D11_TEXTURE_ADDRESS_BORDER;
-			cd.AddressV = D3D11_TEXTURE_ADDRESS_BORDER;
-			cd.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
-			cd.BorderColor[0] = 0.0f;
-			cd.BorderColor[1] = 0.0f;
-			cd.BorderColor[2] = 0.0f;
-			cd.BorderColor[3] = 0.0f;
+			cd.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+			cd.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+			cd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
 			cd.MaxLOD = D3D11_FLOAT32_MAX;
 			if (FAILED(a_dev->CreateSamplerState(&cd, &colorSampler_))) return false;
 
