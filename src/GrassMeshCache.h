@@ -630,10 +630,18 @@ namespace SGC::GrassMeshCache
 				}
 			}
 
+			float minU = 1e9f, maxU = -1e9f, minV = 1e9f, maxV = -1e9f;
+			for (const auto& mv : verts) {
+				if (mv.uv[0] < minU) minU = mv.uv[0];
+				if (mv.uv[0] > maxU) maxU = mv.uv[0];
+				if (mv.uv[1] < minV) minV = mv.uv[1];
+				if (mv.uv[1] > maxV) maxV = mv.uv[1];
+			}
 			mesh.valid = true;
-			REX::INFO("SGC [MeshCache]: loaded '{}' ({} verts, {} tris, diffuse='{}', srv={}, norm={}, vNorm={}, vCol={}, vTan={}, aRef={:.2f})"sv,
+			REX::INFO("SGC [MeshCache]: loaded '{}' ({} verts, {} tris, diffuse='{}', srv={}, norm={}, vNorm={}, vCol={}, vTan={}, aRef={:.2f}, uv=[{:.2f}..{:.2f},{:.2f}..{:.2f}])"sv,
 				fullNif, verts.size(), inds.size() / 3, mesh.diffusePath.empty() ? "none" : mesh.diffusePath,
-				mesh.diffuseSRV != nullptr, mesh.normalSRV != nullptr, mesh.hasVertexNormals, mesh.hasVertexColors, mesh.hasVertexTangents, mesh.alphaTestRef);
+				mesh.diffuseSRV != nullptr, mesh.normalSRV != nullptr, mesh.hasVertexNormals, mesh.hasVertexColors, mesh.hasVertexTangents, mesh.alphaTestRef,
+				minU, maxU, minV, maxV);
 			return &cache_.emplace(a_nifPath, std::move(mesh)).first->second;
 		}
 
