@@ -1,8 +1,9 @@
-# Grass Cache Busters
+# AllieWays - Grass Cache Control (GCC)
 
-> *"Who you gonna call when your grass cache takes 6 hours, opens your Pip-Boy, and CTDs in Diamond City?"*
+> *Formerly Grass Cache Busters — clean-room offline `.gid` grass cache generator, xEdit scanner, and unified D3D11 F4SE 3-tier LOD grass renderer with FO4CS live lighting and 4-season routing for **Fallout 4** (`1.10.163` / `1.10.984` / `1.11.240` / VR).*
 
-Clean-room offline `.gid` grass cache generator and optional 4-season F4SE runtime router for **Fallout 4** (`1.10.163` / `1.10.984` / `1.11.240` / VR).
+[![AllieWays](https://img.shields.io/badge/AllieWays-Modding%20Studio-7C5CFF)](https://github.com/AllieWays)
+[![Release](https://img.shields.io/github/v/release/AllieWays/Fallout4-GrassCacheControl)](https://github.com/AllieWays/Fallout4-GrassCacheControl/releases)
 
 ## Why Offline?
 
