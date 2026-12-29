@@ -383,6 +383,11 @@ float4 PSMain(PSIn input) : SV_TARGET
                     // Luminance-preserving Reinhard shoulder keeps real grass hue/saturation in bright sun.
                     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
                     col *= 1.0 / (1.0 + lum * 0.55);
+                    // Subtle live atmospheric haze lerp keeps dark mid-distance blades from cutting black over blue fog/rain.
+                    float3 liveFogCol = (amb * 2.0) * expScale * 0.36;
+                    float lfLum = dot(liveFogCol, float3(0.2126, 0.7152, 0.0722));
+                    liveFogCol *= 1.0 / (1.0 + lfLum * 0.55);
+                    col = lerp(col, liveFogCol, fogFactor * fogBlend * (0.40 + 0.35 * weatherGloom));
                 }
                 else
                 {
@@ -395,6 +400,11 @@ float4 PSMain(PSIn input) : SV_TARGET
                     col = baseCol * farLight * expScale * 0.30 * tierMult;
                     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
                     col *= 1.0 / (1.0 + lum * 0.55);
+                    // Match live FO4CS sky/fog color at the far ridge so clumps never float as dark ink splatters over blue mist.
+                    float3 liveFogCol = (amb * 2.0) * expScale * 0.36;
+                    float lfLum = dot(liveFogCol, float3(0.2126, 0.7152, 0.0722));
+                    liveFogCol *= 1.0 / (1.0 + lfLum * 0.55);
+                    col = lerp(col, liveFogCol, fogFactor * fogBlend * (0.65 + 0.30 * weatherGloom));
                 }
             }
             else
