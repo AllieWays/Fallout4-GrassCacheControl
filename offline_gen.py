@@ -307,7 +307,7 @@ OBJECT_EXCLUDE_SKIP_SUBSTRINGS = (
     "tree", "bush", "shrub", "vine", "fern", "ivy", "grass", "weed", "hedge",
     "flower", "plant", "leaf", "leaves", "branch", "log", "stump", "root",
     "water", "puddle", "decal", "fx", "light", "fog", "mist", "smoke", "dust",
-    "marker", "trigger", "border", "lod", "landscape", "terrain", "dirt",
+    "marker", "trigger", "volume", "zone", "sound", "audio", "border", "lod", "landscape", "terrain", "dirt",
     "mud", "gravel", "cliff", "boulder", "rock", "rubblepile", "trash", "leafpile",
     "sky", "cloud", "horizon", "backdrop",
 )
@@ -355,7 +355,7 @@ def load_static_bounds(lo: LoadOrder) -> dict[int, StaticBound]:
                 gsize = struct.unpack_from("<I", gh, 4)[0]
                 glabel = gh[8:12]
                 g_end = fh.tell() + gsize - 24
-                if glabel not in (b"STAT", b"SCOL", b"MSTT"):
+                if glabel not in (b"STAT", b"SCOL", b"MSTT", b"ACTI"):
                     fh.seek(g_end)
                     continue
                 while fh.tell() < g_end:
@@ -367,7 +367,7 @@ def load_static_bounds(lo: LoadOrder) -> dict[int, StaticBound]:
                     rflags = struct.unpack_from("<I", rh, 8)[0]
                     rfid = lo.resolve_formid(pk, struct.unpack_from("<I", rh, 12)[0])
                     rdata = fh.read(rsize)
-                    if rtype not in (b"STAT", b"SCOL", b"MSTT"):
+                    if rtype not in (b"STAT", b"SCOL", b"MSTT", b"ACTI"):
                         continue
                     edid = ""
                     obnd: tuple[int, int, int, int, int, int] | None = None
@@ -451,13 +451,13 @@ def collect_static_exclusions(
                 ly0 = (sb.min_y + sb.max_y) * 0.5 * scale
                 hx = (sb.max_x - sb.min_x) * 0.5 * scale + margin
                 hy = (sb.max_y - sb.min_y) * 0.5 * scale + margin
-                cos_r = math.cos(-rz)
-                sin_r = math.sin(-rz)
-                # Rotate local center offset by +rz into world space
-                cos_p = math.cos(rz)
-                sin_p = math.sin(rz)
-                cx = px + lx0 * cos_p - ly0 * sin_p
-                cy = py + lx0 * sin_p + ly0 * cos_p
+                # Creation Engine / Fallout 4 rotates +rz clockwise around +Z:
+                #   local -> world: wx = px + lx*cos(rz) + ly*sin(rz), wy = py - lx*sin(rz) + ly*cos(rz)
+                #   world -> local: lx = dx*cos(rz) - dy*sin(rz),      ly = dx*sin(rz) + dy*cos(rz)
+                cos_r = math.cos(rz)
+                sin_r = math.sin(rz)
+                cx = px + lx0 * cos_r + ly0 * sin_r
+                cy = py - lx0 * sin_r + ly0 * cos_r
                 box = ExclusionBox(
                     cx=cx, cy=cy,
                     min_z=pz + sb.min_z * scale,
