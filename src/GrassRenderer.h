@@ -338,10 +338,14 @@ float4 PSMain(PSIn input) : SV_TARGET
             float dirLum = dot(dirCol, float3(0.2126, 0.7152, 0.0722));
             // Natural overcast/rain/fog factor derived solely from live sky-vs-sun irradiance (no hardcoded weather IDs).
             float weatherGloom = saturate(1.0 - dirLum / (ambLum * 2.5 + 0.05));
-            float wxFogStart = lerp(4000.0, 2800.0, weatherGloom);
-            float wxFogSpan  = lerp(14000.0, 11500.0, weatherGloom);
+            float wxFogStart = lerp(3800.0, 900.0, weatherGloom);
+            float wxFogSpan  = lerp(13500.0, 4800.0, weatherGloom);
             float wxFog = saturate((input.dist - wxFogStart) / wxFogSpan);
             fogFactor = wxFog * wxFog * (3.0 - 2.0 * wxFog);
+            // Match live FO4CS sky/fog color (full SH irradiance in gloom so distant clumps dissolve into blue rain mist instead of crushing black).
+            float3 liveFogCol = (amb * 2.0) * expScale * lerp(0.55, 0.95, weatherGloom);
+            float lfLum = dot(liveFogCol, float3(0.2126, 0.7152, 0.0722));
+            liveFogCol *= 1.0 / (1.0 + lfLum * 0.55);
             float lightLum = ambLum + dirLum;
             if (lightLum > 0.0005)
             {
@@ -383,11 +387,8 @@ float4 PSMain(PSIn input) : SV_TARGET
                     // Luminance-preserving Reinhard shoulder keeps real grass hue/saturation in bright sun.
                     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
                     col *= 1.0 / (1.0 + lum * 0.55);
-                    // Subtle live atmospheric haze lerp keeps dark mid-distance blades from cutting black over blue fog/rain.
-                    float3 liveFogCol = (amb * 2.0) * expScale * 0.36;
-                    float lfLum = dot(liveFogCol, float3(0.2126, 0.7152, 0.0722));
-                    liveFogCol *= 1.0 / (1.0 + lfLum * 0.55);
-                    col = lerp(col, liveFogCol, fogFactor * fogBlend * (0.40 + 0.35 * weatherGloom));
+                    // Blend smoothly into live atmospheric mist so river-distance blades never cut black over fog/rain.
+                    col = lerp(col, liveFogCol, fogFactor * fogBlend * lerp(0.45, 0.92, weatherGloom));
                 }
                 else
                 {
@@ -401,10 +402,7 @@ float4 PSMain(PSIn input) : SV_TARGET
                     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
                     col *= 1.0 / (1.0 + lum * 0.55);
                     // Match live FO4CS sky/fog color at the far ridge so clumps never float as dark ink splatters over blue mist.
-                    float3 liveFogCol = (amb * 2.0) * expScale * 0.36;
-                    float lfLum = dot(liveFogCol, float3(0.2126, 0.7152, 0.0722));
-                    liveFogCol *= 1.0 / (1.0 + lfLum * 0.55);
-                    col = lerp(col, liveFogCol, fogFactor * fogBlend * (0.65 + 0.30 * weatherGloom));
+                    col = lerp(col, liveFogCol, fogFactor * fogBlend * lerp(0.70, 0.96, weatherGloom));
                 }
             }
             else
