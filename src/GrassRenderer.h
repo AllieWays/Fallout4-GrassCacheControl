@@ -338,8 +338,8 @@ float4 PSMain(PSIn input) : SV_TARGET
             float dirLum = dot(dirCol, float3(0.2126, 0.7152, 0.0722));
             // Natural overcast/rain/fog factor derived solely from live sky-vs-sun irradiance (no hardcoded weather IDs).
             float weatherGloom = saturate(1.0 - dirLum / (ambLum * 2.5 + 0.05));
-            float wxFogStart = lerp(4000.0, 2000.0, weatherGloom);
-            float wxFogSpan  = lerp(14000.0, 9500.0, weatherGloom);
+            float wxFogStart = lerp(4000.0, 2800.0, weatherGloom);
+            float wxFogSpan  = lerp(14000.0, 11500.0, weatherGloom);
             float wxFog = saturate((input.dist - wxFogStart) / wxFogSpan);
             fogFactor = wxFog * wxFog * (3.0 - 2.0 * wxFog);
             float lightLum = ambLum + dirLum;
@@ -390,7 +390,7 @@ float4 PSMain(PSIn input) : SV_TARGET
                     float3 L = normalize(cs_DirLightDirection.xyz + float3(0.0, 0.0, 0.0001));
                     float ndl = saturate(dot(baseN, L) * 0.35 + 0.65);
                     float3 dirLight = amb + dirCol * (0.35 * ndl + 0.08);
-                    float3 skyAmbLight = amb * 0.90;
+                    float3 skyAmbLight = amb * 0.96;
                     float3 farLight = lerp(dirLight, skyAmbLight, saturate(fogFactor * 0.65 * fogBlend));
                     col = baseCol * farLight * expScale * 0.30 * tierMult;
                     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
