@@ -164,16 +164,16 @@ namespace
 	}
 }
 
-WIO_PLUGIN_VERSION("SeasonGrassCache", "Allison Payne", 2, 1, 0);
+WIO_PLUGIN_VERSION("AllieWays_GrassCacheControl", "AllieWays", 2, 2, 1);
 
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
-	if (!WIO::Init(a_f4se, "SeasonGrassCache"sv)) {
+	if (!WIO::Init(a_f4se, "AllieWays_GrassCacheControl"sv)) {
 		return false;
 	}
 
 	g_cfg.Load();
-	REX::INFO("SeasonGrassCache v2.1.0 loaded (seasons={}, forceSeason={}, precache={}, distant={}[{}..{}], render={})"sv,
+	REX::INFO("AllieWays_GrassCacheControl v2.2.1 loaded (seasons={}, forceSeason={}, precache={}, distant={}[{}..{}], render={})"sv,
 		g_cfg.seasonsEnabled, g_cfg.forceSeason, g_cfg.precacheEnabled, g_cfg.distantEnabled, g_cfg.distantInnerRadius, g_cfg.distantOuterRadius, g_cfg.distantRenderEnabled);
 
 	SGC::SeasonRouter::g_seasonRefreshFn = []() {

@@ -17,11 +17,11 @@
 
 Download only what you need from [GitHub Releases](../../releases):
 
-1. **`SeasonGrassCache-F4SE-<tag>.zip`** — Optional F4SE plugin (`SeasonGrassCache.dll` + `SeasonGrassCache.ini`) for dynamic `Data\Grass\Winter|Spring|Summer|Autumn\` routing and clean-room outer-ring streaming. Falls back cleanly to flat `Data\Grass\` when not using a seasons mod.
-2. **`GrassCacheBusters-Generator-<tag>.zip`** — Offline streaming `.gid` generator with:
-   - **MO2 Plugin** (`plugins/grass_cache_generator.py` + `plugins/offline_gen.py`): drop into `<MO2>\plugins\`, open **Tools → Grass Cache Busters**. Includes optional Seasons checkboxes, worldspace manifest picker, and a live **Density** slider (`0.50×`–`2.00×`).
+1. **`AllieWays-GrassCacheControl-F4SE-<tag>.zip`** — Optional F4SE plugin (`AllieWays_GrassCacheControl.dll` + `SeasonGrassCache.ini` + MCM config) for dynamic `Data\Grass\Winter|Spring|Summer|Autumn\` routing and clean-room outer-ring D3D11 rendering. Falls back cleanly to flat `Data\Grass\` when not using a seasons mod.
+2. **`AllieWays-GrassCacheControl-Generator-<tag>.zip`** — Offline streaming `.gid` generator with:
+   - **MO2 Plugin** (`plugins/grass_cache_generator.py` + `plugins/grass_cache_busters/offline_gen.py`): drop into `<MO2>\plugins\`, open **Tools → Grass Cache Busters**. Includes optional Seasons checkboxes, worldspace manifest picker, and a live **Density** slider (`0.50×`–`2.00×`).
    - **Standalone CLI** (`standalone/run_standalone.py` + `standalone/offline_gen.py`): for Vortex, Wrye Bash, or manual installs.
-3. **`GrassCacheBusters-xEditScanner-<tag>.zip`** — `Edit Scripts/WorldspacesWithGrass_FO4.pas` for generating a conflict-resolved `GrassWorldspaces-Manifest.json` from custom worldspace mods.
+3. **`AllieWays-GrassCacheControl-xEditScanner-<tag>.zip`** — `Edit Scripts/WorldspacesWithGrass_FO4.pas` for generating a conflict-resolved `GrassWorldspaces-Manifest.json` from custom worldspace mods.
 
 ## Standalone Quick Start
 
@@ -33,7 +33,7 @@ python run_standalone.py --data-dir "C:\Games\Fallout 4\Data" --out-root "C:\Gam
 python run_standalone.py --data-dir "C:\Games\Fallout 4\Data" --out-root "C:\Games\Fallout 4\Data\Grass" --flat --density-mult 1.25
 ```
 
-## Building `SeasonGrassCache.dll`
+## Building `AllieWays_GrassCacheControl.dll`
 
 ```powershell
 $env:COMMONLIBF4RD_DIR = "path/to/commonlibf4rd-xmake"
@@ -41,7 +41,9 @@ xmake f -m release -a x64 -y
 xmake build -y
 ```
 
-On GitHub Actions, pushing a `v*` tag automatically checks out `AbbieDoobie/commonlibf4rd-xmake`, builds `SeasonGrassCache.dll` from source, packages all 3 zip modules with `SHA256SUMS.txt`, and publishes a GitHub Release.
+On GitHub Actions, pushing a `v*` tag automatically checks out `AbbieDoobie/commonlibf4rd-xmake`, builds `AllieWays_GrassCacheControl.dll` from source, packages all 3 zip modules with `SHA256SUMS.txt`, and publishes a GitHub Release.
+
+> **Upgrading from v2.0.1 / v2.1.0:** Remove the old `F4SE/Plugins/SeasonGrassCache.dll` before installing `AllieWays_GrassCacheControl.dll` so both plugins don't run simultaneously. Your existing `SeasonGrassCache.ini` and MCM settings are preserved.
 
 ## License
 

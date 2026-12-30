@@ -43,7 +43,7 @@ jobs:
         with:
           xmake-version: latest
 
-      - name: Build SeasonGrassCache.dll (Release x64)
+      - name: Build AllieWays_GrassCacheControl.dll (Release x64)
         shell: pwsh
         env:
           COMMONLIBF4RD_DIR: ${{ github.workspace }}/deps/commonlibf4rd
@@ -60,10 +60,10 @@ jobs:
           # Module 1: F4SE Season Router + Ring Streamer + MCM Config
           $m1 = "dist/_m1"
           New-Item -ItemType Directory -Force -Path "$m1/F4SE/Plugins", "$m1/MCM/Config/SeasonGrassCache" | Out-Null
-          Copy-Item "build/windows/x64/release/SeasonGrassCache.dll" "$m1/F4SE/Plugins/"
+          Copy-Item "build/windows/x64/release/AllieWays_GrassCacheControl.dll" "$m1/F4SE/Plugins/"
           Copy-Item "SeasonGrassCache.ini" "$m1/F4SE/Plugins/"
           Copy-Item "MCM/Config/SeasonGrassCache/*" "$m1/MCM/Config/SeasonGrassCache/"
-          Compress-Archive -Path "$m1/*" -DestinationPath "dist/SeasonGrassCache-F4SE-$tag.zip" -Force
+          Compress-Archive -Path "$m1/*" -DestinationPath "dist/AllieWays-GrassCacheControl-F4SE-$tag.zip" -Force
 
           # Module 2: Grass Cache Busters (MO2 Plugin + Standalone CLI)
           # Put offline_gen.py + season_rules.json in plugins/grass_cache_busters/ so MO2 doesn't try to load offline_gen.py as a plugin!
@@ -76,13 +76,13 @@ jobs:
           Copy-Item "offline_gen.py" "$m2/standalone/"
           Copy-Item "season_rules.json" "$m2/standalone/"
           Copy-Item "README.md" "$m2/"
-          Compress-Archive -Path "$m2/*" -DestinationPath "dist/GrassCacheBusters-Generator-$tag.zip" -Force
+          Compress-Archive -Path "$m2/*" -DestinationPath "dist/AllieWays-GrassCacheControl-Generator-$tag.zip" -Force
 
           # Module 3: xEdit Worldspace Scanner
           $m3 = "dist/_m3"
           New-Item -ItemType Directory -Force -Path "$m3/Edit Scripts" | Out-Null
           Copy-Item "xedit/WorldspacesWithGrass_FO4.pas" "$m3/Edit Scripts/"
-          Compress-Archive -Path "$m3/*" -DestinationPath "dist/GrassCacheBusters-xEditScanner-$tag.zip" -Force
+          Compress-Archive -Path "$m3/*" -DestinationPath "dist/AllieWays-GrassCacheControl-xEditScanner-$tag.zip" -Force
 
           Get-ChildItem dist/*.zip | Get-FileHash -Algorithm SHA256 | ForEach-Object {
             "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
